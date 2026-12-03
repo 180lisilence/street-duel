@@ -12,6 +12,7 @@ _src/*.txt
 _src/*.py
 _src/*.pyc
 _src/shots/
+_src/market/
 
 # 编辑器/系统
 .DS_Store
