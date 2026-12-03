@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# 原始成品（只读基准，不进版本库；发布物挂到 Release）
+街头对决.exe
+
+# 反汇编转储与临时脚本（溯源用，不随源码分发）
+_src/*.txt
+_src/*.py
+_src/*.pyc
+_src/shots/
+
+# 编辑器/系统
+.DS_Store
+Thumbs.db

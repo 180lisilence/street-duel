@@ -1,0 +1,634 @@
+{
+ "FIGHTERS": {
+  "rex": {
+   "name": "雷克斯",
+   "sub": "铁拳",
+   "color": [
+    255,
+    90,
+    77
+   ],
+   "color2": [
+    255,
+    154,
+    77
+   ],
+   "skin": [
+    240,
+    178,
+    122
+   ],
+   "hp": 100,
+   "speed": 360,
+   "jump": -980,
+   "attacks": [
+    {
+     "dmg": 6,
+     "kb": 120,
+     "stun": 0.3,
+     "range": 70,
+     "yoff": 24,
+     "dur": 0.36,
+     "recover": 0.12
+    },
+    {
+     "dmg": 7,
+     "kb": 170,
+     "stun": 0.32,
+     "range": 76,
+     "yoff": 16,
+     "dur": 0.42,
+     "recover": 0.14
+    },
+    {
+     "dmg": 12,
+     "kb": 300,
+     "stun": 0.46,
+     "range": 84,
+     "yoff": 34,
+     "dur": 0.54,
+     "recover": 0.18
+    }
+   ],
+   "skill": {
+    "dmg": 14,
+    "kb": 340,
+    "stun": 0.45,
+    "dur": 0.6,
+    "kind": "wave",
+    "energy": 25
+   },
+   "super": {
+    "dmg": 32,
+    "kb": 540,
+    "stun": 0.7,
+    "dur": 0.85,
+    "kind": "slam",
+    "energy": 80
+   }
+  },
+  "zero": {
+   "name": "疾风",
+   "sub": "忍者",
+   "color": [
+    77,
+    210,
+    255
+   ],
+   "color2": [
+    143,
+    247,
+    255
+   ],
+   "skin": [
+    245,
+    201,
+    153
+   ],
+   "hp": 100,
+   "speed": 415,
+   "jump": -1040,
+   "attacks": [
+    {
+     "dmg": 5,
+     "kb": 110,
+     "stun": 0.28,
+     "range": 66,
+     "yoff": 22,
+     "dur": 0.3,
+     "recover": 0.1
+    },
+    {
+     "dmg": 7,
+     "kb": 160,
+     "stun": 0.31,
+     "range": 72,
+     "yoff": 14,
+     "dur": 0.36,
+     "recover": 0.12
+    },
+    {
+     "dmg": 10,
+     "kb": 280,
+     "stun": 0.42,
+     "range": 80,
+     "yoff": 28,
+     "dur": 0.48,
+     "recover": 0.16
+    }
+   ],
+   "skill": {
+    "dmg": 13,
+    "kb": 330,
+    "stun": 0.42,
+    "dur": 0.55,
+    "kind": "dash",
+    "energy": 25
+   },
+   "super": {
+    "dmg": 34,
+    "kb": 500,
+    "stun": 0.65,
+    "dur": 1.0,
+    "kind": "multidash",
+    "energy": 80
+   }
+  },
+  "iron": {
+   "name": "铁山",
+   "sub": "巨熊",
+   "color": [
+    255,
+    200,
+    90
+   ],
+   "color2": [
+    255,
+    160,
+    60
+   ],
+   "skin": [
+    214,
+    150,
+    95
+   ],
+   "hp": 100,
+   "speed": 320,
+   "jump": -930,
+   "attacks": [
+    {
+     "dmg": 8,
+     "kb": 130,
+     "stun": 0.32,
+     "range": 78,
+     "yoff": 26,
+     "dur": 0.4,
+     "recover": 0.14
+    },
+    {
+     "dmg": 9,
+     "kb": 180,
+     "stun": 0.34,
+     "range": 84,
+     "yoff": 18,
+     "dur": 0.46,
+     "recover": 0.16
+    },
+    {
+     "dmg": 13,
+     "kb": 320,
+     "stun": 0.48,
+     "range": 92,
+     "yoff": 36,
+     "dur": 0.58,
+     "recover": 0.2
+    }
+   ],
+   "skill": {
+    "dmg": 0,
+    "kb": 0,
+    "stun": 0.0,
+    "dur": 0.55,
+    "kind": "armor",
+    "energy": 25
+   },
+   "super": {
+    "dmg": 36,
+    "kb": 560,
+    "stun": 0.75,
+    "dur": 0.9,
+    "kind": "slam",
+    "energy": 80
+   }
+  },
+  "yan": {
+   "name": "炎姬",
+   "sub": "舞者",
+   "color": [
+    255,
+    120,
+    60
+   ],
+   "color2": [
+    255,
+    200,
+    120
+   ],
+   "skin": [
+    245,
+    201,
+    153
+   ],
+   "hp": 100,
+   "speed": 380,
+   "jump": -990,
+   "attacks": [
+    {
+     "dmg": 6,
+     "kb": 115,
+     "stun": 0.29,
+     "range": 70,
+     "yoff": 24,
+     "dur": 0.34,
+     "recover": 0.12
+    },
+    {
+     "dmg": 7,
+     "kb": 165,
+     "stun": 0.31,
+     "range": 76,
+     "yoff": 16,
+     "dur": 0.4,
+     "recover": 0.14
+    },
+    {
+     "dmg": 11,
+     "kb": 290,
+     "stun": 0.44,
+     "range": 84,
+     "yoff": 32,
+     "dur": 0.52,
+     "recover": 0.18
+    }
+   ],
+   "skill": {
+    "dmg": 14,
+    "kb": 330,
+    "stun": 0.44,
+    "dur": 0.6,
+    "kind": "wave",
+    "energy": 25
+   },
+   "super": {
+    "dmg": 33,
+    "kb": 520,
+    "stun": 0.7,
+    "dur": 0.95,
+    "kind": "storm",
+    "energy": 80
+   }
+  },
+  "yao": {
+   "name": "夜枭",
+   "sub": "猎手",
+   "color": [
+    170,
+    90,
+    255
+   ],
+   "color2": [
+    220,
+    160,
+    255
+   ],
+   "skin": [
+    230,
+    214,
+    190
+   ],
+   "hp": 100,
+   "speed": 400,
+   "jump": -1000,
+   "attacks": [
+    {
+     "dmg": 5,
+     "kb": 105,
+     "stun": 0.27,
+     "range": 74,
+     "yoff": 22,
+     "dur": 0.3,
+     "recover": 0.1
+    },
+    {
+     "dmg": 6,
+     "kb": 155,
+     "stun": 0.3,
+     "range": 80,
+     "yoff": 14,
+     "dur": 0.36,
+     "recover": 0.12
+    },
+    {
+     "dmg": 9,
+     "kb": 270,
+     "stun": 0.42,
+     "range": 88,
+     "yoff": 28,
+     "dur": 0.48,
+     "recover": 0.16
+    }
+   ],
+   "skill": {
+    "dmg": 12,
+    "kb": 300,
+    "stun": 0.4,
+    "dur": 0.65,
+    "kind": "fan",
+    "energy": 25
+   },
+   "super": {
+    "dmg": 30,
+    "kb": 420,
+    "stun": 0.55,
+    "dur": 1.1,
+    "kind": "barrage",
+    "energy": 80
+   }
+  },
+  "kago": {
+   "name": "卡戈",
+   "sub": "巨蟒",
+   "color": [
+    90,
+    200,
+    120
+   ],
+   "color2": [
+    150,
+    240,
+    170
+   ],
+   "skin": [
+    190,
+    150,
+    105
+   ],
+   "hp": 100,
+   "speed": 350,
+   "jump": -950,
+   "attacks": [
+    {
+     "dmg": 7,
+     "kb": 125,
+     "stun": 0.3,
+     "range": 66,
+     "yoff": 24,
+     "dur": 0.38,
+     "recover": 0.13
+    },
+    {
+     "dmg": 8,
+     "kb": 175,
+     "stun": 0.33,
+     "range": 72,
+     "yoff": 16,
+     "dur": 0.44,
+     "recover": 0.15
+    },
+    {
+     "dmg": 12,
+     "kb": 310,
+     "stun": 0.47,
+     "range": 80,
+     "yoff": 34,
+     "dur": 0.56,
+     "recover": 0.19
+    }
+   ],
+   "skill": {
+    "dmg": 15,
+    "kb": 420,
+    "stun": 0.52,
+    "dur": 0.58,
+    "kind": "grab",
+    "energy": 25
+   },
+   "super": {
+    "dmg": 36,
+    "kb": 120,
+    "stun": 0.3,
+    "dur": 1.15,
+    "kind": "multidash",
+    "energy": 80
+   }
+  },
+  "ling": {
+   "name": "凌霜",
+   "sub": "剑客",
+   "color": [
+    200,
+    225,
+    255
+   ],
+   "color2": [
+    140,
+    180,
+    255
+   ],
+   "skin": [
+    245,
+    230,
+    215
+   ],
+   "hp": 100,
+   "speed": 385,
+   "jump": -1000,
+   "attacks": [
+    {
+     "dmg": 6,
+     "kb": 115,
+     "stun": 0.29,
+     "range": 72,
+     "yoff": 24,
+     "dur": 0.32,
+     "recover": 0.11
+    },
+    {
+     "dmg": 7,
+     "kb": 165,
+     "stun": 0.31,
+     "range": 78,
+     "yoff": 16,
+     "dur": 0.38,
+     "recover": 0.13
+    },
+    {
+     "dmg": 11,
+     "kb": 295,
+     "stun": 0.45,
+     "range": 86,
+     "yoff": 32,
+     "dur": 0.5,
+     "recover": 0.17
+    }
+   ],
+   "skill": {
+    "dmg": 15,
+    "kb": 180,
+    "stun": 0.22,
+    "dur": 0.95,
+    "kind": "multidash",
+    "energy": 25
+   },
+   "super": {
+    "dmg": 36,
+    "kb": 130,
+    "stun": 0.25,
+    "dur": 1.25,
+    "kind": "multidash",
+    "energy": 80
+   }
+  },
+  "thunder": {
+   "name": "雷霆",
+   "sub": "电光",
+   "color": [
+    255,
+    220,
+    60
+   ],
+   "color2": [
+    255,
+    240,
+    150
+   ],
+   "skin": [
+    245,
+    201,
+    153
+   ],
+   "hp": 100,
+   "speed": 440,
+   "jump": -1060,
+   "attacks": [
+    {
+     "dmg": 5,
+     "kb": 105,
+     "stun": 0.26,
+     "range": 68,
+     "yoff": 22,
+     "dur": 0.28,
+     "recover": 0.09
+    },
+    {
+     "dmg": 6,
+     "kb": 155,
+     "stun": 0.29,
+     "range": 74,
+     "yoff": 14,
+     "dur": 0.34,
+     "recover": 0.11
+    },
+    {
+     "dmg": 10,
+     "kb": 270,
+     "stun": 0.4,
+     "range": 82,
+     "yoff": 28,
+     "dur": 0.46,
+     "recover": 0.15
+    }
+   ],
+   "skill": {
+    "dmg": 13,
+    "kb": 260,
+    "stun": 0.4,
+    "dur": 0.5,
+    "kind": "blink",
+    "energy": 25
+   },
+   "super": {
+    "dmg": 32,
+    "kb": 360,
+    "stun": 0.5,
+    "dur": 1.05,
+    "kind": "thunder",
+    "energy": 80
+   }
+  }
+ },
+ "ORDER": [
+  "rex",
+  "zero",
+  "iron",
+  "yan",
+  "yao",
+  "kago",
+  "ling",
+  "thunder"
+ ],
+ "SKILL_NAMES": {
+  "rex": "爆裂冲击波",
+  "zero": "瞬影斩",
+  "iron": "铁壁",
+  "yan": "烈焰波",
+  "yao": "手里剑连射",
+  "kago": "锁喉摔",
+  "ling": "三段斩",
+  "thunder": "电光一闪"
+ },
+ "SUPER_NAMES": {
+  "rex": "流星重锤",
+  "zero": "八刀·风卷",
+  "iron": "泰山压顶",
+  "yan": "凤凰炎舞",
+  "yao": "万箭齐发",
+  "kago": "地狱绞杀",
+  "ling": "月华·十二连斩",
+  "thunder": "雷神降临"
+ },
+ "SKILL_DESC": {
+  "rex": "向前发射一道冲击波",
+  "zero": "向前突进斩击",
+  "iron": "防御强化·受到的伤害减半",
+  "yan": "向前发射一道火焰波",
+  "yao": "一次性甩出三枚手里剑",
+  "kago": "贴身突进锁喉摔",
+  "ling": "三段突进连斩",
+  "thunder": "瞬移到对手身侧出拳"
+ },
+ "SUPER_DESC": {
+  "rex": "跃起后重锤砸地",
+  "zero": "五段突进连斩·刀刃风卷",
+  "iron": "跃起后泰山压顶砸地",
+  "yan": "以自身为中心的大范围火焰风暴",
+  "yao": "天空落下十枚暗器弹幕",
+  "kago": "五段连续突进绞杀",
+  "ling": "五段剑气突进·月华连斩",
+  "thunder": "全屏多段落雷轰击"
+ },
+ "AI_LEVELS": [
+  {
+   "name": "简单",
+   "re": [
+    0.45,
+    0.75
+   ],
+   "super": 0.1,
+   "skill": 0.18,
+   "atk": 0.42,
+   "guard": 0.55,
+   "jump": 0.72,
+   "close": 190,
+   "gap": 100
+  },
+  {
+   "name": "普通",
+   "re": [
+    0.22,
+    0.42
+   ],
+   "super": 0.4,
+   "skill": 0.4,
+   "atk": 0.52,
+   "guard": 0.84,
+   "jump": 0.88,
+   "close": 180,
+   "gap": 70
+  },
+  {
+   "name": "困难",
+   "re": [
+    0.14,
+    0.28
+   ],
+   "super": 0.45,
+   "skill": 0.62,
+   "atk": 0.72,
+   "guard": 0.9,
+   "jump": 0.94,
+   "close": 170,
+   "gap": 50
+  }
+ ]
+}

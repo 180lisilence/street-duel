@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>街头对决 Street Duel —— 横版格斗小游戏</title>
+<meta name="description" content="街头对决 Street Duel：pygame 横版格斗小游戏，支持本地双人对战、AI 三档训练与局域网联机。8 名角色，三局两胜。">
+<style>
+  :root{
+    --bg:#0a0e1a; --bg2:#111728; --card:#161e33; --line:#26314f;
+    --red:#ff4d4d; --cyan:#4dd2ff; --gold:#ffc24d; --text:#e8edf7; --muted:#93a1bd;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{background:var(--bg);color:var(--text);font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;line-height:1.6}
+  a{color:var(--cyan);text-decoration:none}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+
+  /* hero */
+  header.hero{position:relative;padding:88px 0 64px;text-align:center;overflow:hidden;
+    background:radial-gradient(1200px 500px at 50% -10%,#22305a 0%,transparent 60%),var(--bg)}
+  .hero .tag{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:4px 14px;color:var(--muted);font-size:13px;letter-spacing:.12em}
+  .hero h1{font-size:clamp(38px,7vw,64px);font-weight:800;margin:18px 0 6px;letter-spacing:.04em}
+  .hero h1 .r{color:var(--red)} .hero h1 .c{color:var(--cyan)}
+  .hero .sub{color:var(--muted);font-size:clamp(15px,2.4vw,19px)}
+  .hero .actions{margin-top:30px;display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+  .btn{display:inline-block;padding:12px 26px;border-radius:10px;font-weight:700;transition:.15s}
+  .btn-primary{background:linear-gradient(135deg,var(--red),#ff8a4d);color:#fff}
+  .btn-ghost{border:1px solid var(--line);color:var(--text)}
+  .btn:hover{transform:translateY(-2px)}
+
+  section{padding:56px 0}
+  h2{font-size:28px;margin-bottom:8px}
+  .lead{color:var(--muted);margin-bottom:28px}
+
+  /* features */
+  .features{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+  .feature{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px}
+  .feature h3{margin-bottom:6px;font-size:18px}
+  .feature p{color:var(--muted);font-size:14px}
+  .feature .ico{font-size:26px}
+
+  /* roster */
+  .roster{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+  .fighter{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;position:relative;overflow:hidden}
+  .fighter::before{content:"";position:absolute;inset:0 0 auto 0;height:4px;background:var(--accent)}
+  .fighter .name{font-size:19px;font-weight:700}
+  .fighter .sub{color:var(--muted);font-size:13px;margin-bottom:10px}
+  .fighter .stat{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin:2px 0}
+  .fighter .stat b{color:var(--text)}
+  .fighter .skill{margin-top:12px;font-size:13px;border-top:1px dashed var(--line);padding-top:10px}
+  .fighter .skill .k{color:var(--gold)}
+  .fighter .skill p{color:var(--muted);font-size:12px;margin-top:2px}
+
+  /* controls */
+  .controls{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px}
+  .panel h3{margin-bottom:12px}
+  .panel.p1 h3{color:var(--red)} .panel.p2 h3{color:var(--cyan)}
+  .keyrow{display:flex;justify-content:space-between;font-size:14px;padding:5px 0;border-bottom:1px dashed var(--line)}
+  .keyrow:last-child{border-bottom:none}
+  .keyrow .k{color:var(--muted)}
+
+  /* gallery */
+  .gallery{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+  .gallery figure{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+  .gallery img{width:100%;display:block}
+  .gallery figcaption{padding:10px 14px;color:var(--muted);font-size:13px}
+
+  /* rules */
+  .rules{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+  .rule{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;text-align:center}
+  .rule .big{font-size:26px;font-weight:800;color:var(--gold)}
+  .rule p{color:var(--muted);font-size:13px;margin-top:4px}
+
+  footer{border-top:1px solid var(--line);padding:28px 0;color:var(--muted);font-size:13px;text-align:center}
+
+  @media(max-width:900px){
+    .features,.rules{grid-template-columns:1fr}
+    .roster{grid-template-columns:repeat(2,1fr)}
+    .controls,.gallery{grid-template-columns:1fr}
+  }
+  @media(max-width:520px){
+    .roster{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="tag">PYGAME · 本地双人 / AI 训练 / 局域网联机</span>
+    <h1><span class="r">街头</span><span class="c">对决</span></h1>
+    <p class="sub">Street Duel —— 一款横版 1v1 格斗小游戏，8 名角色各有定位，三局两胜。</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="https://github.com/180lisilence/street-duel/releases/latest">下载成品</a>
+      <a class="btn btn-ghost" href="https://github.com/180lisilence/street-duel">查看源码</a>
+    </div>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <h2>三种对战方式</h2>
+    <p class="lead">无需联网服务器，一台电脑即可开打；也可以和朋友在同一局域网联机。</p>
+    <div class="features">
+      <div class="feature"><div class="ico">👥</div><h3>本地双人对战</h3><p>同一台电脑同屏对决，P1 用 WASD，P2 用方向键，键鼠混用均可。</p></div>
+      <div class="feature"><div class="ico">🤖</div><h3>匹配训练（AI）</h3><p>简单 / 普通 / 困难三档 AI 对手，反应速度、防守与连招频率逐级提升。</p></div>
+      <div class="feature"><div class="ico">🌐</div><h3>局域网联机</h3><p>房主创建房间并广播 IP，客人输入 IP 加入；两端可各自切换键位方案。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="roster">
+  <div class="wrap">
+    <h2>角色一览</h2>
+    <p class="lead">血量统一 100，靠攻击力、速度与技能特性区分定位。</p>
+    <div class="roster">
+
+      <div class="fighter" style="--accent:#ff5a4d">
+        <div class="name">雷克斯</div><div class="sub">铁拳 · 近战均衡型</div>
+        <div class="stat"><span>速度</span><b>360</b></div>
+        <div class="stat"><span>普攻合计</span><b>25</b></div>
+        <div class="skill"><span class="k">技能 · 爆裂冲击波</span><p>向前发射一道冲击波</p></div>
+        <div class="skill"><span class="k">必杀 · 流星重锤</span><p>跃起后重锤砸地</p></div>
+      </div>
+
+      <div class="fighter" style="--accent:#4dd2ff">
+        <div class="name">疾风</div><div class="sub">忍者 · 高速连击型</div>
+        <div class="stat"><span>速度</span><b>415</b></div>
+        <div class="stat"><span>普攻合计</span><b>22</b></div>
+        <div class="skill"><span class="k">技能 · 瞬影斩</span><p>向前突进斩击</p></div>
+        <div class="skill"><span class="k">必杀 · 八刀·风卷</span><p>五段突进连斩·刀刃风卷</p></div>
+      </div>
+
+      <div class="fighter" style="--accent:#ffc85a">
+        <div class="name">铁山</div><div class="sub">巨熊 · 重装坦克型</div>
+        <div class="stat"><span>速度</span><b>320</b></div>
+        <div class="stat"><span>普攻合计</span><b>30</b></div>
+        <div class="skill"><span class="k">技能 · 铁壁</span><p>防御强化·受到的伤害减半</p></div>
+        <div class="skill"><span class="k">必杀 · 泰山压顶</span><p>跃起后泰山压顶砸地</p></div>
+      </div>
+
+      <div class="fighter" style="--accent:#ff783c">
+        <div class="name">炎姬</div><div class="sub">舞者 · 火焰压制型</div>
+        <div class="stat"><span>速度</span><b>380</b></div>
+        <div class="stat"><span>普攻合计</span><b>24</b></div>
+        <div class="skill"><span class="k">技能 · 烈焰波</span><p>向前发射一道火焰波</p></div>
+        <div class="skill"><span class="k">必杀 · 凤凰炎舞</span><p>以自身为中心的大范围火焰风暴</p></div>
+      </div>
+
+      <div class="fighter" style="--accent:#aa5aff">
+        <div class="name">夜枭</div><div class="sub">猎手 · 弹幕牵制型</div>
+        <div class="stat"><span>速度</span><b>400</b></div>
+        <div class="stat"><span>普攻合计</span><b>20</b></div>
+        <div class="skill"><span class="k">技能 · 手里剑连射</span><p>一次性甩出三枚手里剑</p></div>
+        <div class="skill"><span class="k">必杀 · 万箭齐发</span><p>天空落下十枚暗器弹幕</p></div>
+      </div>
+
+      <div class="fighter" style="--accent:#5ac878">
+        <div class="name">卡戈</div><div class="sub">巨蟒 · 近身压制型</div>
+        <div class="stat"><span>速度</span><b>350</b></div>
+        <div class="stat"><span>普攻合计</span><b>27</b></div>
+        <div class="skill"><span class="k">技能 · 锁喉摔</span><p>贴身突进锁喉摔</p></div>
+        <div class="skill"><span class="k">必杀 · 地狱绞杀</span><p>五段连续突进绞杀</p></div>
+      </div>
+
+      <div class="fighter" style="--accent:#c8e1ff">
+        <div class="name">凌霜</div><div class="sub">剑客 · 突进爆发型</div>
+        <div class="stat"><span>速度</span><b>385</b></div>
+        <div class="stat"><span>普攻合计</span><b>24</b></div>
+        <div class="skill"><span class="k">技能 · 三段斩</span><p>三段突进连斩</p></div>
+        <div class="skill"><span class="k">必杀 · 月华·十二连斩</span><p>五段剑气突进·月华连斩</p></div>
+      </div>
+
+      <div class="fighter" style="--accent:#ffdc3c">
+        <div class="name">雷霆</div><div class="sub">电光 · 极速闪现型</div>
+        <div class="stat"><span>速度</span><b>440</b></div>
+        <div class="stat"><span>普攻合计</span><b>21</b></div>
+        <div class="skill"><span class="k">技能 · 电光一闪</span><p>瞬移到对手身侧出拳</p></div>
+        <div class="skill"><span class="k">必杀 · 雷神降临</span><p>全屏多段落雷轰击</p></div>
+      </div>
+
+    </div>
+  </div>
+</section>
+
+<section id="rules">
+  <div class="wrap">
+    <h2>对局规则</h2>
+    <p class="lead">能量随时间缓慢回复，命中、格挡、受击均可攒能量；技能约耗 1/3 管，满能量释放必杀。</p>
+    <div class="rules">
+      <div class="rule"><div class="big">三局两胜</div><p>先赢得两局的一方拿下整场对决</p></div>
+      <div class="rule"><div class="big">60 秒 / 局</div><p>时间结束时血量占优者胜该局</p></div>
+      <div class="rule"><div class="big">能量必杀</div><p>一局内必杀可放出 1~2 次，不靠一击定胜负</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="controls">
+  <div class="wrap">
+    <h2>键位</h2>
+    <p class="lead">联机时按 F2 可随时切换自己的键位方案（WASD ↔ 方向键），两端互不影响。</p>
+    <div class="controls">
+      <div class="panel p1">
+        <h3>P1（红色方 · WASD 方案）</h3>
+        <div class="keyrow"><span>移动</span><span class="k">A / D</span></div>
+        <div class="keyrow"><span>跳跃</span><span class="k">W</span></div>
+        <div class="keyrow"><span>防御</span><span class="k">S</span></div>
+        <div class="keyrow"><span>普攻</span><span class="k">J</span></div>
+        <div class="keyrow"><span>技能</span><span class="k">K</span></div>
+        <div class="keyrow"><span>必杀</span><span class="k">L</span></div>
+      </div>
+      <div class="panel p2">
+        <h3>P2（蓝色方 · 方向键方案）</h3>
+        <div class="keyrow"><span>移动</span><span class="k">← / →</span></div>
+        <div class="keyrow"><span>跳跃</span><span class="k">↑</span></div>
+        <div class="keyrow"><span>防御</span><span class="k">↓</span></div>
+        <div class="keyrow"><span>普攻</span><span class="k">1</span></div>
+        <div class="keyrow"><span>技能</span><span class="k">2</span></div>
+        <div class="keyrow"><span>必杀</span><span class="k">3</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="gallery">
+  <div class="wrap">
+    <h2>界面预览</h2>
+    <p class="lead">主菜单、难度选择、选人界面、战斗 HUD、结算、联机房间。</p>
+    <div class="gallery">
+      <figure><img src="assets/01_menu.png" alt="主菜单"><figcaption>主菜单：标题与模式选择</figcaption></figure>
+      <figure><img src="assets/03_select.png" alt="选人界面"><figcaption>选角：8 张卡片与技能详情面板</figcaption></figure>
+      <figure><img src="assets/04_fight.png" alt="战斗界面"><figcaption>对局：血条、能量条、计时与双方角色</figcaption></figure>
+      <figure><img src="assets/05_match_end.png" alt="结算界面"><figcaption>结算：总比分与获胜方</figcaption></figure>
+      <figure><img src="assets/02_diff.png" alt="难度选择"><figcaption>AI 训练：三档难度卡片</figcaption></figure>
+      <figure><img src="assets/06_host.png" alt="创建房间"><figcaption>联机：房主创建房间并广播 IP</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <p>街头对决 Street Duel · 源码与发布见 <a href="https://github.com/180lisilence/street-duel">GitHub 仓库</a> · 依赖 pygame，本地运行：<code>pip install pygame</code> 后 <code>python street_duel.py</code></p>
+  </div>
+</footer>
+
+</body>
+</html>
