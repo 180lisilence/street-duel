@@ -1,0 +1,32 @@
+{
+  "input_buffer_frames": 5,
+  "cancel_window": 0.14,
+  "hitstop": 0.045,
+  "guard_gauge_max": 100.0,
+  "guard_hit_cost": 9.0,
+  "guard_block_recover": 14.0,
+  "guard_break_stun": 0.7,
+  "juggle_max": 3,
+  "throw_range": 56.0,
+  "throw_dmg": 12,
+  "throw_stun": 0.5,
+  "perfect_guard_window": 0.18,
+  "perfect_guard_dmg": 0.15,
+  "perfect_guard_stun": 0.22,
+  "ai_react_frames": [3, 8],
+  "wall_bounce": 0.35,
+  "motion_window": 0.5,
+  "simple_motion": true,
+  "mute": false,
+  "physics": {
+    "gravity": 2400,
+    "max_fall": 1500,
+    "ground": 458
+  },
+  "energy": {
+    "max": 80,
+    "reg": 5,
+    "hit": 5,
+    "block": 3
+  }
+}

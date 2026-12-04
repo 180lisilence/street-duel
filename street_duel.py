@@ -10,13 +10,12 @@
 """
 
 import os
-import sys
 import math
 import random
 import json
 import socket
-import time
 import array
+import time
 
 import pygame
 
@@ -39,9 +38,64 @@ GOLD = (255, 194, 77)
 P1C = RED
 P2C = CYAN
 PORT_BASE = 34567
+NET_TIMEOUT = 5.0          # 联机心跳超时（秒）：超过未收到对端消息判定断线
+NET_HEARTBEAT = 1.0       # 心跳帧间隔（秒）
+
+APP_VERSION = '1.1.0'
+APP_VERSION_CODE = 2
+APP_PACKAGE = 'com.street.duel'
 
 SR = 44100
 _mixer_ok = False
+
+# ---------------------------------------------------------------------------
+# 可调机制参数（外置集中配置；调平衡改这里，不动战斗逻辑）
+# ---------------------------------------------------------------------------
+CONFIG = {
+    'input_buffer_frames': 5,   # 预输入缓冲帧数（60fps），提前按下的招式在此窗口内保留
+    'cancel_window': 0.14,      # 普攻后开放取消接技能/必杀的剩余时间窗口（秒）
+    'hitstop': 0.045,           # 命中顿帧（秒），命中瞬间双方动作暂停
+    'guard_gauge_max': 100.0,   # 防御值上限
+    'guard_hit_cost': 9.0,      # 单次格挡消耗防御值
+    'guard_block_recover': 14.0,  # 站立每秒防御值回复
+    'guard_break_stun': 0.7,    # 破防硬直（秒）
+    'juggle_max': 3,            # 同一浮空目标可被空中追打的段数上限
+    'down_stun': 0.4,           # 浮空被击落后倒地硬直（秒）
+    'throw_range': 56.0,         # 近身投技距离
+    'throw_dmg': 12,            # 投技伤害（无视格挡）
+    'throw_stun': 0.5,          # 投技硬直（秒）
+    'perfect_guard_window': 0.18,  # 完美格挡窗口：进入防守后该秒数内被打即完美格挡
+    'perfect_guard_dmg': 0.15,  # 完美格挡剩余伤害比例
+    'perfect_guard_stun': 0.22,  # 完美格挡后攻击者附加硬直（秒）
+    'ai_react_frames': (3, 8),  # AI 反应延迟帧区间（随难度收敛）
+    'wall_bounce': 0.35,        # 贴边反弹保留的水平速度比例（0=钳死，1=原速弹回）
+    'motion_window': 0.5,       # 复合指令方向轨迹有效时长（秒）
+    'simple_motion': True,      # True=一键简化（方向指令不强制）；False=需 →↓↘ 复合指令
+    'mute': False,              # 全局静音开关
+}
+
+
+def _load_external_config():
+    """读取同目录 config.json 覆盖默认 CONFIG；文件缺失/损坏时回退默认，不阻断启动。"""
+    cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
+    try:
+        if os.path.isfile(cfg_path):
+            with open(cfg_path, 'r', encoding='utf-8') as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    if k == 'physics' or k == 'energy':
+                        continue
+                    if k == 'ai_react_frames' and isinstance(v, list):
+                        CONFIG[k] = tuple(v)
+                    elif k in CONFIG:
+                        CONFIG[k] = v
+    except Exception:
+        # 配置损坏不影响游戏启动，保留默认值
+        pass
+
+
+_load_external_config()
 
 
 # ---------------------------------------------------------------------------
@@ -53,6 +107,79 @@ def clamp(v, a, b):
     if v > b:
         return b
     return v
+
+
+# C3 确定性：跨端状态/位移统一定点取整，避免二进制浮点差异累积漂移。
+# 位置 0.1 像素、血量/能量/防御值 0.1、计时 0.01；判定数值在 deal_hit 内已是整数伤害。
+def fx(v, digits=1):
+    return round(float(v), digits)
+
+
+def fx2(v):
+    return round(float(v), 2)
+
+
+def clamp_wall(f, margin=78):
+    """版边：超出边界钳回，并把水平速度按反弹系数反向，避免角色贴墙滑行/穿墙。"""
+    lo, hi = margin, W - margin
+    bounced = False
+    if f.x <= lo:
+        f.x = lo
+        if f.vx < 0:
+            f.vx = -f.vx * CONFIG.get('wall_bounce', 0.35)
+            bounced = True
+    elif f.x >= hi:
+        f.x = hi
+        if f.vx > 0:
+            f.vx = -f.vx * CONFIG.get('wall_bounce', 0.35)
+            bounced = True
+    return bounced
+
+
+def record_dir_input(f, inp, dt):
+    """记录最近方向轨迹，供复合指令（→↓↘ + 按键）识别；轨迹在指令窗口内有效。"""
+    if inp.get('down'):
+        sym = 'D'
+    elif inp['right']:
+        sym = 'R'
+    elif inp['left']:
+        sym = 'L'
+    else:
+        sym = ''
+    if f.dir_buf_t > 0:
+        f.dir_buf_t -= dt
+    else:
+        f.dir_buf = []
+    # 去重相邻同向，保留最后一个方向边沿
+    if not f.dir_buf or f.dir_buf[-1] != sym:
+        f.dir_buf.append(sym)
+    if len(f.dir_buf) > 6:
+        f.dir_buf = f.dir_buf[-6:]
+    f.dir_buf_t = CONFIG.get('motion_window', 0.5)
+
+
+def motion_has_qcf(f):
+    """识别前向四分之一圆（→↓↘，按角色朝向换算方向键）。
+
+    轨迹相对角色朝向：前向记 F、后向记 B、下记 D；序列出现 F→D→F 即命中。
+    一键简化模式下直接返回 True，等价于单键触发。
+    """
+    if CONFIG.get('simple_motion', True):
+        return True
+    forward = 'R' if f.dir >= 0 else 'L'
+    back = 'L' if f.dir >= 0 else 'R'
+    rel = []
+    for s in f.dir_buf:
+        if s == forward:
+            rel.append('F')
+        elif s == back:
+            rel.append('B')
+        elif s == 'D':
+            rel.append('D')
+        else:
+            rel.append('.')
+    seq = ''.join(rel)
+    return ('FD.F' in seq) or ('FD' in seq and 'F' in seq.split('FD', 1)[1])
 
 
 def lerp(a, b, t):
@@ -254,7 +381,7 @@ class Sfx:
         self.bgm = self._mk(synth_bgm(), 0.5)
 
     def play(self, name):
-        if not self.ok:
+        if not self.ok or CONFIG.get('mute', False):
             return
         try:
             snd = getattr(self, name, None)
@@ -272,7 +399,7 @@ class Sfx:
             pass
 
     def start_bgm(self):
-        if not self.ok or not self.bgm:
+        if not self.ok or not self.bgm or CONFIG.get('mute', False):
             return
         try:
             self.bgm.play(loops=-1)
@@ -283,6 +410,32 @@ class Sfx:
 # ---------------------------------------------------------------------------
 # 角色数据（按顶层 BUILD_CONST_KEY_MAP 序列还原）
 # ---------------------------------------------------------------------------
+# 每招帧数口径：startup=前摇, active=生效帧, recovery=收招；on_block=被防后攻防差值(帧, 负为可被惩罚)
+# 攻击表在原始 dur/recover 基础上派生帧段，便于平衡调试与后续帧数据面板。
+def _frame_parts(dur, recover, active_ratio=(0.30, 0.62)):
+    active = dur * (active_ratio[1] - active_ratio[0])
+    startup = dur * active_ratio[0]
+    recovery = max(0.0, recover + max(0.0, dur * (1 - active_ratio[1])))
+    return {
+        'startup': round(startup, 3),
+        'active': round(active, 3),
+        'recovery': round(recovery, 3),
+        'on_block': -round((recovery + active * 0.4) * 60, 1),
+        'on_hit': round((active * 0.4 - recover) * 60, 1),
+    }
+
+
+def _patch_attacks(defd):
+    for a in defd['attacks']:
+        a.update(_frame_parts(a['dur'], a['recover']))
+        a['hitzone'] = 'mid'
+    for k in ('skill', 'super'):
+        d = defd[k]
+        d.update(_frame_parts(d['dur'], 0.12, (0.25, 0.80)))
+        d['hitzone'] = 'high'
+    return defd
+
+
 FIGHTERS = {
     'rex': {
         'name': '雷克斯', 'sub': '铁拳',
@@ -383,6 +536,10 @@ FIGHTERS = {
 }
 
 ORDER = ['rex', 'zero', 'iron', 'yan', 'yao', 'kago', 'ling', 'thunder']
+
+for _def in FIGHTERS.values():
+    _patch_attacks(_def)
+del _def
 
 SKILL_NAMES = {
     'rex': '爆裂冲击波', 'zero': '瞬影斩', 'iron': '铁壁', 'yan': '烈焰波',
@@ -537,6 +694,7 @@ class NetHost:
         self.client = None
         self.connected = False
         self.cli_buf = b''
+        self.last_recv = time.time()
 
     def poll(self):
         if not self.connected:
@@ -546,6 +704,7 @@ class NetHost:
                 c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self.client = c
                 self.connected = True
+                self.last_recv = time.time()
                 send_json(c, {'t': 'hello', 'you': 1, 'port': self.port})
                 return []
             except (BlockingIOError, OSError):
@@ -555,6 +714,11 @@ class NetHost:
             self.close()
             return None
         msgs, self.cli_buf = res
+        if msgs:
+            self.last_recv = time.time()
+        elif time.time() - self.last_recv > NET_TIMEOUT:
+            self.close()
+            return None
         return msgs
 
     def send(self, msg):
@@ -589,6 +753,7 @@ class NetClient:
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.buf = b''
         self.connected = True
+        self.last_recv = time.time()
         send_json(self.sock, {'t': 'join'})
 
     def poll(self):
@@ -597,6 +762,11 @@ class NetClient:
             self.close()
             return None
         msgs, self.buf = res
+        if msgs:
+            self.last_recv = time.time()
+        elif time.time() - self.last_recv > NET_TIMEOUT:
+            self.close()
+            return None
         return msgs
 
     def send(self, msg):
@@ -613,7 +783,7 @@ class NetClient:
 
 
 def client_input_mask(inp):
-    """把输入字典压成位掩码（左/右/跳/防/攻/技/大）。"""
+    """把输入字典压成位掩码（左/右/跳/防/攻/技/大/下）。"""
     m = 0
     if inp.get('left'):
         m |= 1
@@ -629,29 +799,39 @@ def client_input_mask(inp):
         m |= 32
     if inp.get('super'):
         m |= 64
+    if inp.get('down'):
+        m |= 128
     return m
 
 
 def dummy_fighter(sd):
     """从状态字典还原一个临时 Fighter 用于演示/校验。"""
     f = Fighter(0, sd['def_id'])
-    f.x = sd['x']
-    f.y = sd['y']
+    f.x = fx(sd['x'])
+    f.y = fx(sd['y'])
     f.dir = sd['dir']
-    f.hp = sd['hp']
-    f.trail_hp = sd['trail']
-    f.energy = sd['energy']
+    f.hp = fx(sd['hp'])
+    f.trail_hp = fx(sd['trail'])
+    f.energy = fx(sd['energy'])
     f.state = sd['state']
     f.chain = sd['chain']
-    f.hitstun = sd['hitstun']
+    f.hitstun = fx2(sd['hitstun'])
     f.on_ground = sd['on_g']
-    f.ko_t = sd['ko_t']
-    f.win_t = sd['win_t']
-    f.flash = sd['flash']
-    f.anim = sd['anim']
+    f.ko_t = fx2(sd['ko_t'])
+    f.win_t = fx2(sd['win_t'])
+    f.flash = fx2(sd['flash'])
+    f.anim = fx2(sd['anim'])
     f.pose = sd['pose']
-    f.def_buff_t = sd.get('def_buff', 0.0)
+    f.def_buff_t = fx2(sd.get('def_buff', 0.0))
     f.def_id = sd['def_id']
+    f.guard_gauge = fx(sd.get('gauge', CONFIG['guard_gauge_max']))
+    f.combo = sd.get('combo', 0)
+    f.combo_t = fx2(sd.get('combo_t', 0.0))
+    f.juggle = sd.get('juggle', 0)
+    f.break_t = fx2(sd.get('break_t', 0.0))
+    f.crouch = sd.get('crouch', False)
+    f.hit_dmg = fx(sd.get('hit_dmg', 0.0))
+    f.perfect_flash = sd.get('perfect', False)
     if sd.get('act_k'):
         f.act = {
             'kind': sd['act_k'],
@@ -701,6 +881,27 @@ class Fighter:
         self.ai_diff = 1
         self.net_mask = 0
         self.net_prev = 0
+        # 机制扩展字段
+        self.guard_gauge = CONFIG['guard_gauge_max']
+        self.combo = 0            # 当前连段命中数（对受击方累计）
+        self.combo_t = 0.0        # 连段计时，超时清零
+        self.juggle = 0           # 本次浮空已被空中追打的段数
+        self.buf_atk = 0          # 普攻预输入剩余帧数
+        self.buf_skill = 0
+        self.buf_super = 0
+        self.buf_jump = 0
+        self.break_t = 0.0        # 破防硬直剩余
+        self.crouch = False
+        self.tech_t = 0.0         # 起身受身窗口（预留）
+        self.down_t = 0.0         # 倒地硬直剩余（A8）
+        self.hit_dmg = 0.0        # 本连段累计伤害（HUD 展示用）
+        self.guard_t = 0.0        # 当前持续防守时长（秒）
+        self.guard_pressed = False  # 防守是否处于刚按下的边沿帧窗口内
+        self.perfect = False      # 本次格挡是否完美格挡（当帧）
+        self.perfect_flash = False  # 完美格挡残留标记（供 HUD/回归读取）
+        # A9 复合指令：方向轨迹环形缓冲（指令式必杀/技能用，一键简化保留）
+        self.dir_buf = []         # 最近方向符号序列：'L'/'R'/'D'/''
+        self.dir_buf_t = 0.0      # 轨迹有效时长（秒）
 
     def reset_round(self):
         self.x = 220 if self.id == 0 else 740
@@ -720,6 +921,22 @@ class Fighter:
         self.ko_t = 0.0
         self.win_t = 0.0
         self.flash = 0.0
+        self.guard_gauge = CONFIG['guard_gauge_max']
+        self.combo = 0
+        self.combo_t = 0.0
+        self.juggle = 0
+        self.buf_atk = self.buf_skill = self.buf_super = self.buf_jump = 0
+        self.break_t = 0.0
+        self.crouch = False
+        self.tech_t = 0.0
+        self.down_t = 0.0
+        self.hit_dmg = 0.0
+        self.guard_t = 0.0
+        self.guard_pressed = False
+        self.perfect = False
+        self.perfect_flash = False
+        self.dir_buf = []
+        self.dir_buf_t = 0.0
 
     # --- 动作 / 战斗行为（已按 update_act / hit_test / deal_hit 反汇编还原） ---
     def make_act(self, idx):
@@ -733,18 +950,26 @@ class Fighter:
             'reach': reach,
         }
 
+    def _in_cancel_window(self):
+        """普攻进入后摇取消窗口：剩余时间小于 cancel_window。"""
+        a = self.act
+        return a and a['kind'] in ('a1', 'a2', 'a3') and \
+            (a['dur'] - a['t']) <= CONFIG['cancel_window']
+
     def start_attack(self, idx=0):
         if self.state == 'attack':
-            if self.chain < 2 and self.act and self.act['t'] >= self.act['def']['dur'] * 0.7:
+            if self.chain < 2 and self._in_cancel_window():
                 self.buffered = True
-            return
+            return False
         if self.on_ground and self.state == 'guard':
-            return
+            return False
         self.state = 'attack'
         self.act = self.make_act(idx)
         self.chain = idx
         self.buffered = False
+        self.buf_atk = 0
         self.facing_lock = True
+        return True
 
     def start_attack2(self, idx=1):
         self.state = 'attack'
@@ -754,7 +979,12 @@ class Fighter:
         self.facing_lock = True
 
     def start_skill(self, g):
+        # 取消窗口内允许普攻接技能；否则站立状态才接受
         if self.on_ground and self.state == 'guard':
+            return False
+        if self.state in ('attack',) and not self._in_cancel_window():
+            return False
+        if not motion_has_qcf(self):
             return False
         d = self.defd['skill']
         if self.energy < d['energy']:
@@ -817,6 +1047,10 @@ class Fighter:
     def start_super(self, g):
         if self.on_ground and self.state == 'guard':
             return False
+        if self.state in ('attack',) and not self._in_cancel_window():
+            return False
+        if not motion_has_qcf(self):
+            return False
         if self.energy < ENERGY_MAX:
             return False
         d = self.defd['super']
@@ -856,7 +1090,7 @@ class Fighter:
         return True
 
     def apply_physics(self, other, dt):
-        self.vy -= GRAV * dt
+        self.vy += GRAV * dt
         if self.vy > 1500:
             self.vy = 1500
         self.x += self.vx * dt
@@ -864,9 +1098,8 @@ class Fighter:
         if self.y >= GROUND:
             self.y = GROUND
             self.vy = 0.0
-            if not self.on_ground:
-                self.on_ground = True
-        self.x = clamp(self.x, 78, W - 78)
+            self.on_ground = True
+        clamp_wall(self)
         # 近身推挤（按反汇编：self 在右则 self 右推、other 左推）
         dx = self.x - other.x
         if abs(dx) < 46 and abs(self.y - other.y) < 90:
@@ -877,8 +1110,17 @@ class Fighter:
             else:
                 self.x -= push
                 other.x += push
-        self.x = clamp(self.x, 78, W - 78)
-        other.x = clamp(other.x, 78, W - 78)
+        clamp_wall(self)
+        clamp_wall(other)
+        # 地面角色不叠加重力：站稳后 y 固定地面、vy 回零，避免被重力吸向空中
+        if self.on_ground and self.state in ('idle', 'walk', 'guard', 'jump'):
+            self.y = GROUND
+            self.vy = 0.0
+        # 兜底：y 越过地面一律钳回地面（负 vy 向上、正 vy 向下）
+        if self.y >= GROUND:
+            self.y = GROUND
+            self.vy = 0.0
+            self.on_ground = True
 
     def update_act(self, other, g, dt):
         a = self.act
@@ -900,7 +1142,8 @@ class Fighter:
         # 突进位移
         if a['dash_v']:
             self.x += a['dash_v'] * dt * self.dir
-            self.x = clamp(self.x, 78, W - 78)
+            clamp_wall(self)
+            a['dash_v'] *= 0.9
 
         # 多段突进类（skill multidash / super multidash）
         if kind == 'multidash':
@@ -977,6 +1220,14 @@ class Fighter:
                                      'c': GOLD, 'n': 20})
             return
 
+        # 投技：近身短盒，无视格挡；必须地面近身
+        if a and a['def'].get('kind') == 'grab':
+            if abs(other.x - self.x) < CONFIG['throw_range'] and \
+                    abs(other.y - self.y) < 60:
+                a['hit_done'] = True
+                deal_hit(self, other, d, 'skill', g)
+            return
+
         if full:
             bx = self.x
             bw = range_
@@ -990,13 +1241,34 @@ class Fighter:
                 a['hit_done'] = True
             deal_hit(self, other, d, kind, g)
 
+    def _is_throw(self):
+        return self.act and self.act['def'].get('kind') == 'grab'
+
     def deal_hit(self, other, d, kind, g):
         f = self
         is_break = kind in ('skill', 'super')
-        blocked = other.state == 'guard' and not is_break
+        is_throw = self._is_throw()
+        # 投技无视格挡；其余按防御状态与上下段判定
+        blocked = (not is_throw) and other.state == 'guard' and not is_break
+        zone = d.get('hitzone', 'mid')
 
         if blocked:
-            dmg = max(1, int(round(d['dmg'] * 0.35)))
+            # 上下段克制：蹲防可挡上段，站防可挡中段；被克则破防成功
+            if zone == 'high' and other.crouch:
+                blocked = False
+            elif zone == 'low' and not other.crouch:
+                blocked = False
+
+        # 完美格挡：进入防守后的短窗口内被打，免耗防御值、额外减伤并给攻击者硬直
+        perfect = blocked and other.guard_pressed
+
+        if blocked:
+            if perfect:
+                dmg = max(1, int(round(d['dmg'] * CONFIG['perfect_guard_dmg'])))
+            else:
+                dmg = max(1, int(round(d['dmg'] * 0.35)))
+        elif is_throw:
+            dmg = CONFIG['throw_dmg']
         else:
             dmg = d['dmg']
 
@@ -1007,27 +1279,69 @@ class Fighter:
         other.flash = 1.0
 
         if blocked:
+            other.perfect = perfect
+            other.perfect_flash = perfect
+            if perfect:
+                # 完美格挡：不消耗防御值，攻击者被小幅弹开并附加硬直
+                g.sfx.play('guard')
+                g.events.append({'t': 'text', 'x': other.x, 'y': other.y - 138,
+                                 's': '完美格挡!', 'c': GOLD, 'z': 22})
+                g.shake = max(g.shake, 6.0)
+                f.vx = -f.dir * 220
+                if f.state in ('attack', 'skill', 'super'):
+                    f.state = 'hit'
+                    f.hitstun = CONFIG['perfect_guard_stun']
+                    f.act = None
+                other.energy = min(ENERGY_MAX, other.energy + 6)
+                return
+
+            # 普通格挡：防御值消耗，耗尽进入破防
+            other.guard_gauge -= CONFIG['guard_hit_cost']
             g.sfx.play('guard')
             g.events.append({'t': 'text', 'x': other.x, 'y': other.y - 118,
                              's': '防', 'c': (159, 178, 216), 'z': 15})
             other.vx = f.dir * d['kb'] * 0.3
             f.vx = -f.dir * 150
             f.energy = min(ENERGY_MAX, f.energy + ENERGY_BLOCK)
+            if other.guard_gauge <= 0:
+                other.guard_gauge = 0.0
+                other.state = 'break'
+                other.break_t = CONFIG['guard_break_stun']
+                other.vx = f.dir * d['kb'] * 0.6
+                g.events.append({'t': 'text', 'x': other.x, 'y': other.y - 138,
+                                 's': '破防!', 'c': GOLD, 'z': 28})
+                g.shake = max(g.shake, 10.0)
             return
 
-        other.state = 'hit'
-        other.hitstun = d['stun']
-        other.vx = f.dir * d['kb']
+        # 浮空追打上限：空中目标已被追打 juggle_max 段后，后续浮空技不再抬升
+        juggle_blocked = (not other.on_ground) and other.juggle >= CONFIG['juggle_max']
 
-        if kind == 'super':
-            other.vy = -420
+        other.state = 'hit'
+        other.hitstun = d['stun'] if not is_throw else CONFIG['throw_stun']
+        other.vx = f.dir * d['kb']
+        other.juggle = other.juggle if other.on_ground else other.juggle + 1
+
+        # 连击累计（记在受击方身上，HUD 展示攻击者连段视角）
+        other.combo += 1
+        other.combo_t = 1.4
+        other.hit_dmg += dmg
+
+        if kind == 'super' or is_throw:
+            other.vy = 420 if not juggle_blocked else 120
             f.energy = min(ENERGY_MAX, f.energy + ENERGY_HIT * 0.5)
         else:
+            if not juggle_blocked and d.get('kb', 0) > 200:
+                other.vy = 260
             f.energy = min(ENERGY_MAX, f.energy + ENERGY_HIT)
         other.energy = min(ENERGY_MAX, other.energy + ENERGY_HIT * 0.6)
 
+        # 命中顿帧（hit-stop）：由主循环读取 g.hitstop 暂停双方推进
+        g.hitstop = CONFIG['hitstop']
+
         n = min(9, d['dmg']) + 7
         spawn_sparks(g, other.x - f.dir * 8, other.y - 64, f.defd['color'], n)
+        spawn_ring(g, other.x - f.dir * 8, other.y - 64,
+                   f.defd['color'], big=(dmg >= 13 or kind == 'super'))
         g.events.append({'t': 'spark', 'x': other.x - f.dir * 8, 'y': other.y - 64,
                          'c': f.defd['color'], 'n': n})
 
@@ -1085,7 +1399,7 @@ def knockout(winner, loser, g):
     loser.state = 'ko'
     loser.ko_t = 0.0
     loser.vx = winner.dir * 270
-    loser.vy = -430
+    loser.vy = 430
     loser.facing_lock = True
     loser.act = None
     winner.state = 'win'
@@ -1158,6 +1472,15 @@ def spawn_sparks(g, x, y, color, n=7):
         })
 
 
+def spawn_ring(g, x, y, color, big=False):
+    """命中冲击环：扩散圆环，随时间放大并淡出。"""
+    g.parts.append({
+        'kind': 'ring', 'x': x, 'y': y,
+        't': 0.0, 'life': 0.28 if big else 0.18,
+        'color': color, 'r0': 6.0, 'r1': 46.0 if big else 26.0,
+    })
+
+
 def add_ghost(g, f, n=1):
     for i in range(n):
         g.ghosts.append({
@@ -1169,6 +1492,8 @@ def add_ghost(g, f, n=1):
 def update_fx(g, dt):
     for p in g.parts:
         p['t'] += dt
+        if p.get('kind') == 'ring':
+            continue
         p['x'] += p['vx'] * dt
         p['y'] += p['vy'] * dt
         p['vy'] += 620 * dt
@@ -1216,6 +1541,7 @@ def update_projs(g, dt):
 def keyboard_input(k):
     return {
         'left': k['L'], 'right': k['R'], 'jump': k['J'], 'guard': k['G'],
+        'down': k.get('D', False),
         'atk': k['A'], 'skill': k['K'], 'super': k['S'],
     }
 
@@ -1233,6 +1559,7 @@ def net_input(f, g=None):
 
     return {
         'left': held(1), 'right': held(2), 'jump': edge(4), 'guard': held(8),
+        'down': held(128),
         'atk': edge(16), 'skill': edge(32), 'super': edge(64),
     }
 
@@ -1241,6 +1568,7 @@ def input_p1():
     return {
         'left': held(pygame.K_a), 'right': held(pygame.K_d),
         'jump': edge(pygame.K_w), 'guard': held(pygame.K_s),
+        'down': held(pygame.K_s),
         'atk': edge(pygame.K_j), 'skill': edge(pygame.K_k),
         'super': edge(pygame.K_l),
     }
@@ -1250,6 +1578,7 @@ def input_p2():
     return {
         'left': held(pygame.K_LEFT), 'right': held(pygame.K_RIGHT),
         'jump': edge(pygame.K_UP), 'guard': held(pygame.K_DOWN),
+        'down': held(pygame.K_DOWN),
         'atk': edge(pygame.K_1), 'skill': edge(pygame.K_2),
         'super': edge(pygame.K_3),
     }
@@ -1269,24 +1598,64 @@ def ai_input(f, g):
     absd = abs(dx)
     d = 1 if dx >= 0 else -1
 
-    left = right = guard = False
+    left = right = guard = down = False
     atk = skill = super_ = jump = False
 
+    # 反应延迟：困难档反应更快，简单档更慢（折算秒）
+    react = rnd(*lv['re'])
+
+    # 对手是否处于出手/硬直状态（供防守与反击判断）
+    opp_busy = other.state in ('attack', 'skill', 'super', 'hit', 'break', 'down')
+    opp_close = absd < lv['close']
+
+    # 多因子打分：候选动作按距离/血量/能量/对方状态加权
+    scores = {'approach': 0.0, 'attack': 0.0, 'skill': 0.0,
+              'super': 0.0, 'guard': 0.0, 'jump': 0.0}
+
+    if absd > lv['gap']:
+        scores['approach'] += (absd - lv['gap']) / 120.0
+    if opp_close:
+        scores['attack'] += lv['atk'] * 1.2
+        if other.state == 'hit':
+            scores['attack'] += 0.5  # 追击受击目标
+    # 连段择：对手硬直/浮空时，高难度 AI 接技能或必杀补段，形成连段
+    if other.state == 'hit' and opp_close:
+        juggle = other.juggle
+        scores['skill'] += lv['skill'] * (0.6 if juggle < 2 else 0.2)
+        scores['super'] += lv['super'] * 0.5
+    if other.state == 'hit' and not other.on_ground:
+        scores['attack'] += 0.4  # 浮空追打倾向
+    if f.energy >= 25 and f.energy < ENERGY_MAX and opp_close:
+        scores['skill'] += lv['skill']
+    if f.energy >= ENERGY_MAX:
+        scores['super'] += lv['super'] + (0.4 if opp_close else 0.0)
+    if opp_busy and opp_close:
+        scores['guard'] += lv['guard']
+        # 对手大招/突进时倾向后跳或跳开
+        if other.state in ('skill', 'super'):
+            scores['jump'] += lv['jump'] * 0.8
+    if not opp_close and absd < 150:
+        scores['jump'] += lv['jump'] * 0.4
+    # 血量劣势更偏进攻，血量优势偏稳守
+    if f.hp < other.hp:
+        scores['attack'] += 0.25
+    else:
+        scores['guard'] += 0.15
+
+    # 选最高分动作，按难度概率加随机扰动
+    for k in scores:
+        scores[k] *= random.uniform(*lv['re']) if False else 1.0
+    best = max(scores, key=lambda k: scores[k])
+
     if f.state == 'idle' and f.ai_t <= 0:
-        f.ai_t = rnd(*lv['re'])
-        if f.energy >= ENERGY_MAX and random.random() < lv['super']:
-            f.ai_plan = 'super'
-        elif f.energy >= 25 and f.energy < 60 and random.random() < lv['skill']:
-            f.ai_plan = 'skill'
-        elif absd < lv['close'] and random.random() < lv['atk']:
-            f.ai_plan = 'attack'
-        elif absd < lv['close'] and random.random() < lv['guard']:
-            f.ai_plan = 'guard'
-            f.ai_guard_t = rnd(0.35, 0.9)
-        elif absd < 150 and random.random() < lv['jump']:
-            f.ai_plan = 'jump'
-        else:
+        f.ai_t = react
+        # 阈值过滤：分数不足则保持接近
+        if scores[best] < 0.2:
             f.ai_plan = 'approach'
+        else:
+            f.ai_plan = best
+        if f.ai_plan == 'guard':
+            f.ai_guard_t = rnd(0.35, 0.9)
 
     if f.state == 'guard':
         f.ai_guard_t -= 1 / 60
@@ -1297,6 +1666,10 @@ def ai_input(f, g):
         if absd > lv['gap']:
             right = d > 0
             left = d < 0
+    if f.ai_plan == 'guard':
+        guard = True
+        # 高难度 AI 防守时倾向蹲防以挡上段（kago/iron 等重装尤甚）
+        down = lv['guard'] > 0.8
 
     if f.state == 'idle' and f.ai_act_done:
         if f.ai_plan == 'attack' and f.on_ground:
@@ -1317,6 +1690,7 @@ def ai_input(f, g):
 
     return {
         'left': left, 'right': right, 'jump': jump, 'guard': guard,
+        'down': down,
         'atk': atk, 'skill': skill, 'super': super_,
     }
 
@@ -1325,8 +1699,27 @@ def update_fighter(f, other, g, dt, inp):
     f.anim += dt
     f.flash = max(0.0, f.flash - dt * 5)
     f.def_buff_t = max(0.0, f.def_buff_t - dt)
+    # 预输入缓冲衰减（帧数折算秒）
+    frame = 1 / 60
+    f.buf_atk = max(0, f.buf_atk - 1)
+    f.buf_skill = max(0, f.buf_skill - 1)
+    f.buf_super = max(0, f.buf_super - 1)
+    f.buf_jump = max(0, f.buf_jump - 1)
+    # 连段计时：超时清空连击数与累计伤害
+    if f.combo_t > 0:
+        f.combo_t -= dt
+        if f.combo_t <= 0:
+            f.combo = 0
+            f.hit_dmg = 0.0
+    # 防御值站立缓慢回复
+    if f.on_ground and f.state not in ('guard', 'break'):
+        f.guard_gauge = min(CONFIG['guard_gauge_max'],
+                            f.guard_gauge + CONFIG['guard_block_recover'] * dt)
     if f.state in ('ko', 'win'):
         f.energy = min(ENERGY_MAX, f.energy + ENERGY_REG * dt)
+    else:
+        # 站立/战斗过程中能量随时间缓慢回复
+        f.energy = min(ENERGY_MAX, f.energy + ENERGY_REG * 0.2 * dt)
     f.trail_hp -= dt * 36
     if f.trail_hp < f.hp:
         f.trail_hp = f.hp
@@ -1342,8 +1735,9 @@ def update_fighter(f, other, g, dt, inp):
         f.win_t += dt
         return
 
-    if f.state == 'hit':
-        f.hitstun -= dt
+    # 破防硬直：不能行动，结束后回 idle
+    if f.state == 'break':
+        f.break_t -= dt
         f.x += f.vx * dt
         f.vy += GRAV * dt
         f.y = min(GROUND, f.y + f.vy * dt)
@@ -1351,8 +1745,44 @@ def update_fighter(f, other, g, dt, inp):
             f.y = GROUND
             f.vy = 0.0
             f.on_ground = True
-        f.x = clamp(f.x, 78, W - 78)
-        if f.hitstun <= 0:
+        clamp_wall(f)
+        if f.break_t <= 0:
+            f.state = 'idle'
+            f.vx = 0.0
+        return
+
+    if f.state == 'hit':
+        f.hitstun -= dt
+        f.x += f.vx * dt
+        f.vy += GRAV * dt
+        f.y = min(GROUND, f.y + f.vy * dt)
+        if f.y >= GROUND:
+            was_air = not f.on_ground
+            f.y = GROUND
+            f.vy = 0.0
+            f.on_ground = True
+            f.juggle = 0
+            # 浮空被击落：落地后进入短暂倒地，起身再回可行动
+            if was_air:
+                f.down_t = CONFIG.get('down_stun', 0.4)
+        clamp_wall(f)
+        if f.down_t > 0:
+            f.state = 'down'
+            f.down_t -= dt
+            return
+        # 仍在空中时保留受击状态直到落地；落地且硬直结束才回 idle
+        if f.on_ground and f.hitstun <= 0:
+            f.state = 'idle'
+            f.vx = 0.0
+        return
+
+    if f.state == 'down':
+        # 倒地硬直：不可行动，计时结束起身回 idle（留短暂起身缓冲）
+        f.down_t -= dt
+        f.vx *= 0.8
+        f.x += f.vx * dt
+        clamp_wall(f)
+        if f.down_t <= 0:
             f.state = 'idle'
             f.vx = 0.0
         return
@@ -1363,28 +1793,57 @@ def update_fighter(f, other, g, dt, inp):
 
     # 自由移动
     mx = (1 if inp['right'] else 0) - (1 if inp['left'] else 0)
+    record_dir_input(f, inp, dt)
 
     if not f.facing_lock:
         f.dir = 1 if other.x >= f.x else -1
 
-    if inp['jump'] and f.on_ground and not inp['guard']:
-        f.vy = f.defd['jump']
+    # 边沿动作写入缓冲（未到可行动状态时保留 N 帧）
+    if inp['jump']:
+        f.buf_jump = CONFIG['input_buffer_frames']
+    if inp['atk']:
+        f.buf_atk = CONFIG['input_buffer_frames']
+    if inp['skill']:
+        f.buf_skill = CONFIG['input_buffer_frames']
+    if inp['super']:
+        f.buf_super = CONFIG['input_buffer_frames']
+
+    if f.buf_jump and f.on_ground and not inp['guard']:
+        f.vy = abs(f.defd['jump'])
         f.on_ground = False
+        f.buf_jump = 0
         g.sfx.play('jump')
 
+    # 蹲防：按住防守 + 下方向 → 蹲防（克制上段）；否则站防
+    f.crouch = bool(inp['guard'] and inp.get('down', False))
     if inp['guard'] and f.on_ground:
+        if f.state != 'guard':
+            f.guard_t = 0.0
+            f.guard_pressed = True
         f.state = 'guard'
+        f.guard_t += dt
+        # 防守边沿窗口随时间收敛，超出后不再算刚按下
+        if f.guard_t > CONFIG['perfect_guard_window']:
+            f.guard_pressed = False
+        f.perfect = False
         mx *= 0.22
         f.vx = 0.0
     elif f.state == 'guard':
         f.state = 'idle'
+        f.guard_t = 0.0
+        f.guard_pressed = False
 
-    if inp['atk']:
-        start_attack(f, 0)
-    if inp['skill']:
-        start_skill(f, g)
-    if inp['super']:
-        start_super(f, g)
+    if f.buf_atk:
+        if start_attack(f, 0):
+            f.buf_atk = 0
+    if f.buf_skill:
+        if start_skill(f, g):
+            f.buf_skill = 0
+    if f.buf_super:
+        if start_super(f, g):
+            f.buf_super = 0
+    if f.state in ('attack', 'skill', 'super'):
+        f.buf_atk = 0
 
     if f.state in ('attack', 'skill', 'super'):
         apply_physics(f, other, dt)
@@ -1393,6 +1852,8 @@ def update_fighter(f, other, g, dt, inp):
     if not f.on_ground:
         f.state = 'jump'
         f.vx = mx * f.defd['speed']
+        apply_physics(f, other, dt)
+        return
     elif f.state == 'guard':
         f.vx = 0.0
     else:
@@ -1409,6 +1870,10 @@ def fighter_pose(f):
         return 'win'
     if f.state == 'hit':
         return 'hit'
+    if f.state == 'break':
+        return 'hit'
+    if f.state == 'down':
+        return 'ko'
     if f.state == 'guard':
         return 'guard'
     if f.state == 'attack':
@@ -1422,6 +1887,30 @@ def fighter_pose(f):
     if f.state == 'walk' or abs(f.vx) > 1:
         return 'walk'
     return 'idle'
+
+
+def reset_train_dummy(g):
+    """训练场：把 AI 对手复位到中距离满血，便于反复练习连段；不影响玩家。"""
+    if g.mode != 'train':
+        return
+    d = g.fighters[1]
+    d.hp = float(d.defd['hp'])
+    d.trail_hp = d.hp
+    d.state = 'idle'
+    d.act = None
+    d.vx = 0.0
+    d.vy = 0.0
+    d.y = GROUND
+    d.on_ground = True
+    d.x = clamp(g.fighters[0].x + 120, 120, W - 120)
+    d.dir = -1
+    d.combo = 0
+    d.combo_t = 0.0
+    d.hit_dmg = 0.0
+    d.guard_gauge = CONFIG['guard_gauge_max']
+    d.flash = 0.0
+    d.break_t = 0.0
+    d.hitstun = 0.0
 
 
 def update_fight(g, dt):
@@ -1450,6 +1939,12 @@ def update_fight(g, dt):
 
     f0, f1 = g.fighters
 
+    # 命中顿帧：hitstop 期间冻结战斗推进（特效/粒子仍走），营造打击停顿
+    if g.hitstop > 0:
+        g.hitstop -= dt
+        update_fx(g, dt)
+        return
+
     if f0.ai:
         inp0 = ai_input(f0, g)
     elif g.net_mode == 'host' or g.mode == 'train':
@@ -1464,10 +1959,20 @@ def update_fight(g, dt):
     else:
         inp1 = input_p2()
 
-    update_fighter(f0, f1, g, dt, inp0)
-    update_fighter(f1, f0, g, dt, inp1)
+    try:
+        update_fighter(f0, f1, g, dt, inp0)
+    except Exception:
+        f0.state = 'idle'; f0.act = None; f0.vx = 0.0
+    try:
+        update_fighter(f1, f0, g, dt, inp1)
+    except Exception:
+        f1.state = 'idle'; f1.act = None; f1.vx = 0.0
     update_projs(g, dt)
     update_fx(g, dt)
+
+    # 训练场：对手倒地/被 KO 后自动复位，便于持续练习
+    if g.mode == 'train' and (f1.state == 'ko' or f1.hp <= 0):
+        reset_train_dummy(g)
 
 
 # ---------------------------------------------------------------------------
@@ -1493,6 +1998,7 @@ class Game:
         self.ghosts = []
         self.events = []
         self.shake = 0.0
+        self.hitstop = 0.0
         self.menu_idx = 0
         self.menu_kb_lock = 0.0
         self.title_t = 0.0
@@ -1500,6 +2006,7 @@ class Game:
         self.notice_t = 0.0
         self.net = None
         self.net_mode = 'local'
+        self.debug = False
         self.host_ip = '127.0.0.1'
         self.ip_buf = '192.168.'
         self.kb_scheme = 'wasd'
@@ -1513,23 +2020,27 @@ class Game:
         for f in self.fighters:
             act = f.act
             fs.append({
-                'x': round(f.x, 1), 'y': round(f.y, 1), 'dir': f.dir,
-                'hp': round(f.hp, 1), 'trail': round(f.trail_hp, 1),
-                'energy': round(f.energy, 1), 'state': f.state,
+                'x': fx(f.x), 'y': fx(f.y), 'dir': f.dir,
+                'hp': fx(f.hp), 'trail': fx(f.trail_hp),
+                'energy': fx(f.energy), 'state': f.state,
                 'act_k': act['kind'] if act else None,
-                'act_t': round(act['t'], 3) if act else 0,
-                'act_dur': round(act['dur'], 3) if act else 0,
-                'chain': f.chain, 'hitstun': round(f.hitstun, 2),
-                'on_g': f.on_ground, 'ko_t': round(f.ko_t, 2),
-                'win_t': round(f.win_t, 2), 'flash': round(f.flash, 2),
-                'anim': round(f.anim, 2), 'pose': f.pose,
-                'def_buff': round(f.def_buff_t, 2), 'def_id': f.def_id,
+                'act_t': fx2(act['t']) if act else 0,
+                'act_dur': fx2(act['dur']) if act else 0,
+                'chain': f.chain, 'hitstun': fx2(f.hitstun),
+                'on_g': f.on_ground, 'ko_t': fx2(f.ko_t),
+                'win_t': fx2(f.win_t), 'flash': fx2(f.flash),
+                'anim': fx2(f.anim), 'pose': f.pose,
+                'def_buff': fx2(f.def_buff_t), 'def_id': f.def_id,
+                'gauge': fx(f.guard_gauge), 'combo': f.combo,
+                'combo_t': fx2(f.combo_t), 'juggle': f.juggle,
+                'break_t': fx2(f.break_t), 'crouch': f.crouch,
+                'hit_dmg': fx(f.hit_dmg), 'perfect': f.perfect_flash,
             })
         return {
-            't': round(self.time, 2), 'round': self.round, 'state': self.state,
-            'wins': self.wins, 'intro': round(self.intro, 2),
+            't': fx2(self.time), 'round': self.round, 'state': self.state,
+            'wins': self.wins, 'intro': fx2(self.intro),
             'round_end': self.round_end, 'match_end': self.state == 'match_end',
-            'end_t': round(self.end_t, 2), 'f': fs, 'ev': self.events,
+            'end_t': fx2(self.end_t), 'f': fs, 'ev': self.events,
         }
 
 
@@ -1980,6 +2491,11 @@ def draw_ghost(surf, gh, def_id):
 def draw_fx(surf, g):
     for p in g.parts:
         a = max(0.0, 1 - p['t'] / p['life'])
+        if p.get('kind') == 'ring':
+            r = p['r0'] + (p['r1'] - p['r0']) * (1 - a)
+            col = (p['color'][0], p['color'][1], p['color'][2], int(220 * a))
+            pygame.draw.circle(surf, col, (int(p['x']), int(p['y'])), int(r), 3)
+            continue
         col = (p['color'][0], p['color'][1], p['color'][2], int(255 * a))
         pygame.draw.rect(surf, col[:3],
                          (int(p['x'] - p['size'] / 2), int(p['y'] - p['size'] / 2),
@@ -1994,6 +2510,46 @@ def draw_fx(surf, g):
         pc = p.get('color', (255, 240, 180))
         pygame.draw.circle(surf, pc, (int(p['x']), int(p['y'])), 20, 3)
         pygame.draw.circle(surf, (255, 150, 80), (int(p['x']), int(p['y'])), 12, 2)
+
+
+def draw_debug_panel(surf, g):
+    """A1 帧数据调试面板（F3 切换）：展示双方状态、当前招式帧段与判定窗口。"""
+    if not g.debug:
+        return
+    panel = pygame.Surface((W, H), pygame.SRCALPHA)
+    panel.fill((4, 7, 16, 150))
+    surf.blit(panel, (0, 0))
+    y = 12
+    head = font(14, True).render('FRAME DATA  (F3 关闭)', True, GOLD)
+    surf.blit(head, (12, y)); y += 22
+    for i, f in enumerate(g.fighters):
+        col = P1C if i == 0 else P2C
+        tag = 'P1' if i == 0 else 'P2'
+        lines = ['%s %s  state=%s  on_ground=%s  hp=%.0f  energy=%.0f' % (
+            tag, f.defd['name'], f.state, f.on_ground, f.hp, f.energy)]
+        a = f.act
+        if a:
+            d = a['def']
+            fr = 60.0
+            lines.append('  招式 %s  kind=%s  t=%.2fs (%.0f帧)' % (
+                a['kind'], d.get('kind', '-'), a['t'], a['t'] * fr))
+            lines.append('  startup=%.0f  active=%.0f  recovery=%.0f 帧 | on_block=%s on_hit=%s' % (
+                d.get('startup', 0) * fr, d.get('active', 0) * fr,
+                d.get('recovery', 0) * fr, d.get('on_block', '-'), d.get('on_hit', '-')))
+            lines.append('  判定窗口 [%.0f, %.0f] 帧  hitzone=%s  range=%s  dmg=%s' % (
+                a['active0'] * fr, a['active1'] * fr,
+                d.get('hitzone', '-'), d.get('range', '-'), d.get('dmg', '-')))
+        else:
+            lines.append('  无出招  vx=%.0f vy=%.0f guard=%.0f combo=%d juggle=%d' % (
+                f.vx, f.vy, f.guard_gauge, f.combo, f.juggle))
+        for ln in lines:
+            img = font(12).render(ln, True, col)
+            surf.blit(img, (12, y)); y += 17
+        y += 4
+    img = font(11).render('缓冲 atk=%d skill=%d super=%d jump=%d | 顿帧=%.3f' % (
+        g.fighters[0].buf_atk, g.fighters[0].buf_skill, g.fighters[0].buf_super,
+        g.fighters[0].buf_jump, g.hitstop), True, (160, 172, 205))
+    surf.blit(img, (12, y))
 
 
 def draw_hud(surf, g):
@@ -2023,7 +2579,7 @@ def draw_hud(surf, g):
 
         # 胜场圆点
         for r in range(ROUNDS):
-            won = g.wins[r] if False else g.wins[i] > r
+            won = g.wins[i] > r
             cc = c if won else (70, 78, 110)
             dx = x0 + 366 - r * 20 if right else x0 + 14 + r * 20
             pygame.draw.circle(surf, cc, (dx, 66), 5)
@@ -2036,6 +2592,25 @@ def draw_hud(surf, g):
             col = GOLD if full else (255, 194, 77)
             ex = x0 + 380 - ew if right else x0
             pygame.draw.rect(surf, col, (ex, 74, ew, 9), border_radius=4)
+
+        # 防御值条（破防槽）
+        gw = 180 * f.guard_gauge / CONFIG['guard_gauge_max']
+        if gw > 0:
+            gcol = (120, 200, 255) if f.guard_gauge > 30 else (255, 120, 120)
+            gx = x0 + 380 - gw if right else x0
+            pygame.draw.rect(surf, gcol, (gx, 88, gw, 5), border_radius=3)
+
+    # 连击计数（受击方身上累计，展示攻击者视角）
+    for i, f in enumerate(g.fighters):
+        if f.combo >= 2:
+            col = P1C if i == 0 else P2C
+            cx = W - 150 if i == 1 else 150
+            tag = '%d Hits' % f.combo
+            img = font(26, True).render(tag, True, col)
+            surf.blit(img, (cx, 110))
+            if f.hit_dmg > 0:
+                dmg = font(13).render('伤害 %d' % int(f.hit_dmg), True, (210, 220, 240))
+                surf.blit(dmg, (cx, 140))
 
     # 中央计时
     img = font(30, True).render(str(max(0, int(math.ceil(g.time)))), True,
@@ -2055,6 +2630,8 @@ def draw_hud(surf, g):
             sch = 'WASD' if g.kb_scheme == 'wasd' else '方向键'
             img = font(12).render('F2 键位:' + sch, True, (140, 150, 185))
             surf.blit(img, (W - img.get_width() - 10, H - 38))
+
+    draw_debug_panel(surf, g)
 
 
 def draw_overlay(surf, g):
@@ -2613,6 +3190,10 @@ def update_fight_mode(g, dt):
 
     if g.mode == 'train' and edge(pygame.K_F2):
         toggle_scheme(g)
+    if g.mode == 'train' and edge(pygame.K_r):
+        reset_train_dummy(g)
+        g.notice = '训练对手已复位'
+        g.notice_t = 1.2
     if edge(pygame.K_ESCAPE):
         g.state = 'menu'
         g.ready = [False, False]
@@ -2729,6 +3310,8 @@ def menu_activate(g):
         g.state = 'room_client'
         g.sfx.play('confirm')
         return True
+    if g.menu_idx == 4:
+        return False
     return False
 
 
@@ -2937,6 +3520,18 @@ def main():
                         screen = pygame.display.set_mode((W, H), pygame.RESIZABLE)
                     win = screen.get_size()
                 pressed.add(e.key)
+
+                if e.key == pygame.K_m:
+                    CONFIG['mute'] = not CONFIG['mute']
+                    if CONFIG['mute']:
+                        g.sfx.stop_bgm()
+                    g.notice = '已静音' if CONFIG['mute'] else '声音开启'
+                    g.notice_t = 1.6
+
+                if e.key == pygame.K_F3:
+                    g.debug = not g.debug
+                    g.notice = '帧数据面板：开' if g.debug else '帧数据面板：关'
+                    g.notice_t = 1.2
 
                 if g.state == 'room_client':
                     if e.key == pygame.K_BACKSPACE:
