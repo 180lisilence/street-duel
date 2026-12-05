@@ -12,7 +12,7 @@ build/
 dist/
 *.spec
 
-# 反汇编转储与临时脚本（溯源用，不随源码分发）
+# 反汇编转储与溯源草稿（不随源码分发）
 _src/*.txt
 _src/*.pyc
 _src/shots/
@@ -21,12 +21,17 @@ _src/orig_assets_backup/
 _src/dump_*.py
 _src/eval_*.py
 _src/list_*.py
-_src/smoke*.py
 _src/shots.py
-# 保留：无头回归集与打包自检脚本入库
+
+# 保留：无头回归集、打包自检与冒烟脚本入库
 !_src/regression.py
 !_src/preflight.py
 !_src/balance_report.py
+!_src/smoke.py
+!_src/smoke2.py
+!_src/smoke_main.py
+!_src/smoke_real.py
+!_src/smoke_render.py
 
 # 编辑器/系统
 .DS_Store
