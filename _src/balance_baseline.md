@@ -19,6 +19,9 @@
 | `throw_range` | 56.0 |
 | `throw_dmg` | 12 |
 | `throw_stun` | 0.5 |
+| `throw_tech_window` | 0.35 |
+| `tech_roll_window` | 0.3 |
+| `tech_stun_save` | 0.6 |
 | `perfect_guard_window` | 0.18 |
 | `perfect_guard_dmg` | 0.15 |
 | `perfect_guard_stun` | 0.22 |
@@ -27,6 +30,12 @@
 | `motion_window` | 0.5 |
 | `simple_motion` | True |
 | `mute` | False |
+| `volume` | 0.8 |
+| `bgm_menu` | True |
+| `bgm_fight` | True |
+| `net_input_delay` | 2 |
+| `net_heartbeat` | 1.0 |
+| `rollback_snapshots` | 12 |
 
 - 血量统一：100；能量上限：80；技能耗能量见各表；必杀满能量释放（80）。
 - 防御：单次格挡耗防御值 9.0，站立每秒回复 14.0，破防硬直 0.7s；
