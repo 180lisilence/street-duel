@@ -354,6 +354,81 @@ def main():
     check('定点化防御值往返一致', abs(df.guard_gauge - mod.fx(c0.guard_gauge)) < 1e-9,
           'gauge=%s' % df.guard_gauge)
 
+    # 18. A7 拆投：被投方近身同步输入攻击指令，投判定相碰拆投，双方弹开无投技伤害
+    k0 = mod.Fighter(0, 'kago')
+    k1 = mod.Fighter(1, 'zero')
+    k0.x, k1.x = 330, 360
+    k0.dir, k1.dir = 1, -1
+    k0.energy = 80
+    k1.hp = 100
+    k1.state = 'idle'
+    k1.on_ground = True
+    k1.throw_tech_hold = True  # 被投方已输入拆投指令
+    k1.throw_tech_t = mod.CONFIG['throw_tech_window']
+    before = k1.hp
+    mod.start_skill(k0, g)
+    for _ in range(40):
+        mod.update_fighter(k0, k1, g, 1 / 60, idle_input())
+        mod.update_fighter(k1, k0, g, 1 / 60, idle_input())
+    check('拆投免投技伤害', abs(k1.hp - before) < 0.01, 'hp=%s' % k1.hp)
+    check('拆投后未进入受击硬直', k1.state != 'hit', 'state=%s' % k1.state)
+
+    # 19. A8 受身：倒地/浮空窗口内按跳触发受身，硬直缩短并离地起身
+    t0 = mod.Fighter(0, 'rex')
+    t1 = mod.Fighter(1, 'zero')
+    t1.state = 'hit'
+    t1.on_ground = False
+    t1.vy = 260
+    t1.y = mod.GROUND - 80
+    t1.hitstun = 0.30
+    t1.tech_t = 0.30
+    t1.tech_used = False
+    tech_inp = dict(idle_input()); tech_inp['jump'] = True
+    mod.update_fighter(t1, t0, g, 1 / 60, tech_inp)
+    check('受身触发离地', (not t1.on_ground) and t1.vy < 0,
+          'on_ground=%s vy=%s' % (t1.on_ground, round(t1.vy, 1)))
+    check('受身标记已用', t1.tech_used is True, 'used=%s' % t1.tech_used)
+    check('受身缩短剩余硬直', t1.hitstun < 0.30, 'stun=%s' % round(t1.hitstun, 2))
+
+    # 20. C1 输入延迟缓冲：远端 mask 进入延迟缓冲，攒满后延迟帧前执行旧 mask
+    d0 = mod.Fighter(0, 'rex')
+    d0.net_mask = 1  # 初始 mask：左键
+    mod.CONFIG['net_input_delay'] = 2
+    for _ in range(3):  # 攒满延迟缓冲
+        mod.net_input(d0, g)
+    d0.net_mask = 2  # 切右键
+    mod.net_input(d0, g)
+    inp_b = mod.net_input(d0, g)
+    check('延迟窗口内仍执行旧输入', inp_b['right'] is False and inp_b['left'] is True,
+          'inp=%s' % inp_b)
+    mod.CONFIG['net_input_delay'] = 2
+
+    # 21. C2 快照桩位：战斗推进后环形缓冲记录快照，可取回最新一帧
+    g2 = mod.Game()
+    g2.state = 'fight'
+    g2.mode = 'train'
+    g2.net_mode = 'local'
+    for _ in range(5):
+        mod.update_fight(g2, 1 / 60)
+    check('快照缓冲已记录', len(g2.snapshots) > 0, 'n=%s' % len(g2.snapshots))
+    snap = g2.latest_snapshot()
+    check('最新快照含双方状态', snap is not None and len(snap['f']) == 2, str(snap))
+
+    # 22. D5 训练场：无限能量开关下玩家侧能量保持满；复位清连段伤害
+    g2.train_inf_energy = True
+    g2.fighters[0].energy = 10.0
+    mod.update_fight(g2, 1 / 60)
+    check('训练场无限能量回满', abs(g2.fighters[0].energy - mod.ENERGY_MAX) < 0.1,
+          'energy=%s' % round(g2.fighters[0].energy, 1))
+    mod.reset_train_dummy(g2)
+    check('训练复位清连段伤害', g2.fighters[1].hit_dmg == 0.0,
+          'dmg=%s' % g2.fighters[1].hit_dmg)
+
+    # 23. D1 帧表骨架：姿态可映射到帧序号，未知姿态回 0
+    p0 = mod.Fighter(0, 'rex')
+    check('idle 帧表取帧', mod.pose_frame(p0, 'idle') in mod.ACTION_FRAMES['idle'])
+    check('未知姿态回帧 0', mod.pose_frame(p0, 'ghost') == 0)
+
     print('\n==== 回归结果：%d 通过, %d 失败 ====' % (PASS, len(FAIL)))
     if FAIL:
         for line in FAIL:
