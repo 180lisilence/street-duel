@@ -31,6 +31,7 @@ ENERGY_MAX = 80
 ENERGY_REG = 5
 ENERGY_HIT = 5
 ENERGY_BLOCK = 3
+SKILL_ENERGY_COST = 25     # 技能（skill）统一能量消耗阈值；角色表 energy 字段与此对齐
 
 RED = (255, 77, 77)
 CYAN = (77, 210, 255)
@@ -39,6 +40,14 @@ P1C = RED
 P2C = CYAN
 PORT_BASE = 34567
 NET_TIMEOUT = 5.0          # 联机心跳超时（秒）：超过未收到对端消息判定断线
+NET_CONNECT_TIMEOUT = 4.0  # 客人连接套接字超时（秒）
+NET_PORT_SCAN = 10         # 房主从 PORT_BASE 起依次尝试绑定的端口数
+NET_RECV_BUF = 65536       # 单次套接字接收缓冲上限（字节）
+FRAME_RATE = 60            # 主循环帧率（fps），缓冲/帧段折算秒用
+LOOPBACK_IP = '127.0.0.1'  # 无可识别局域网地址时的回环兜底
+PROBE_ADDR = ('8.8.8.8', 80)  # UDP 探测本机出口地址用的外部地址（不建连，仅取本地网卡）
+IP_PREFIX_HINT = '192.168.'  # 联机 IP 输入框默认前缀
+SPAWN_X = (220, 740)       # 双方出生点水平坐标（P1 / P2）
 
 APP_VERSION = '1.2.0'
 APP_VERSION_CODE = 3
@@ -80,6 +89,28 @@ CONFIG = {
     'net_input_delay': 2,      # C1 固定输入延迟帧：远端输入缓冲 N 帧后再执行（delay-based netcode）
     'net_heartbeat': 1.0,       # C4 心跳帧间隔（秒）：空闲时周期性发心跳保活
     'rollback_snapshots': 12,   # C2 回滚预留：本地保留的状态快照帧数（无对端环境下为桩位）
+    'max_fall': 1500.0,         # 最大下落速度（像素/秒）
+    'body_push_range': 46.0,    # 近身推挤水平触发距离（像素）
+    'body_push_y': 90.0,        # 近身推挤同高度差阈值（像素）
+    'combo_window': 1.4,        # 连段计时窗口（秒）：超时清空连击数与累计伤害
+    'juggle_up': 420.0,         # 大招/投技命中浮空上抛速度
+    'juggle_up_blocked': 120.0, # 已达空中追打段数上限时的受限浮空速度
+    'juggle_light_up': 260.0,   # 普通重击（击退偏高）命中浮空速度
+    'juggle_light_min_kb': 200,  # 判定普通攻击是否给浮空的击退阈值
+    'tech_launch_vy': -260.0,    # 受身（hit）离地速度
+    'tech_stand_vy': -300.0,     # 倒地受身起身离地速度
+    'trail_hp_decay': 36.0,      # 残影血条衰减速率（每秒掉多少血）
+    'dash_decay': 0.9,           # 突进速度每帧衰减系数
+    'energy_reg_combat': 0.2,    # 站立/战斗状态下能量回复相对待机回复的倍率
+    'energy_super_hit': 0.5,      # 大招/投技命中攻击者获得能量相对单次命中的倍率
+    'energy_defender_hit': 0.6,  # 受击方获得能量相对单次命中的倍率
+    'block_dmg_scale': 0.35,      # 普通格挡后剩余伤害比例（非完美格挡）
+    'def_buff_dmg_scale': 0.5,    # 防御增益激活时受到伤害的减免比例
+    'perfect_guard_push': 220.0,  # 完美格挡时攻击者被弹开的水平速度
+    'perfect_guard_energy': 6.0,  # 完美格挡方获得能量
+    'block_def_push_scale': 0.3,  # 普通格挡时受击方击退保留比例
+    'block_atk_push': 150.0,      # 普通格挡时攻击者反推水平速度
+    'break_def_push_scale': 0.6,  # 破防时受击方击退保留比例
 }
 
 
@@ -125,6 +156,70 @@ def fx(v, digits=1):
 
 def fx2(v):
     return round(float(v), 2)
+
+
+# ---------------------------------------------------------------------------
+# 联机安全：远端消息白名单与字段收敛，避免畸形/恶意对端触发崩溃或越界状态
+# ---------------------------------------------------------------------------
+# 各状态下允许出现的消息类型（拒绝未知/越权指令）
+NET_MSG_TYPES = {
+    'room': ('join', 'quit'),
+    'select': ('pick', 'start', 'toselect', 'quit'),
+    'fight': ('in', 'state', 'quit'),
+    'end': ('start', 'toselect', 'quit'),
+}
+# 输入掩码有效位（左/右/跳/防/攻/技/大/下）
+NET_INPUT_MASK_BITS = 0xFF
+
+
+def net_message(m, allowed):
+    """校验远端消息为 dict 且类型在白名单内；不合法返回 None。"""
+    if not isinstance(m, dict):
+        return None
+    t = m.get('t')
+    if not isinstance(t, str) or t not in allowed:
+        return None
+    return m
+
+
+def safe_pick_id(raw, fallback=0):
+    """把远端选角 ID 收敛到合法角色下标，非法值回退默认。"""
+    try:
+        idx = int(raw)
+    except (TypeError, ValueError):
+        return fallback
+    if 0 <= idx < len(ORDER):
+        return idx
+    return fallback
+
+
+def safe_pick_key(raw, fallback='rex'):
+    """把远端选角角色键收敛到角色表，非法值回退默认。"""
+    if isinstance(raw, str) and raw in FIGHTERS:
+        return raw
+    return fallback
+
+
+def safe_mask(raw):
+    """把远端输入掩码收敛到有效位范围内。"""
+    try:
+        return int(raw) & NET_INPUT_MASK_BITS
+    except (TypeError, ValueError):
+        return 0
+
+
+def safe_state_num(v, lo, hi, default=0.0):
+    """远端状态数值边界钳制：非数值回退默认，越界截断到 [lo, hi]。"""
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return default
+    if x < lo:
+        return lo
+    if x > hi:
+        return hi
+    return x
+
 
 
 def clamp_wall(f, margin=78):
@@ -239,13 +334,13 @@ def lan_ips():
             ip = info[4][0]
             if not ip:
                 continue
-            if ip.startswith('127.'):
+            if ip.startswith(LOOPBACK_IP[:4]):
                 continue
             if ip in out:
                 continue
             out.append(ip)
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(('8.8.8.8', 80))
+        s.connect(PROBE_ADDR)
         ip = s.getsockname()[0]
         if ip not in out:
             out.append(ip)
@@ -253,7 +348,7 @@ def lan_ips():
     except Exception:
         pass
     if not out:
-        out.append('127.0.0.1')
+        out.append(LOOPBACK_IP)
     return out
 
 
@@ -446,8 +541,8 @@ def _frame_parts(dur, recover, active_ratio=(0.30, 0.62)):
         'startup': round(startup, 3),
         'active': round(active, 3),
         'recovery': round(recovery, 3),
-        'on_block': -round((recovery + active * 0.4) * 60, 1),
-        'on_hit': round((active * 0.4 - recover) * 60, 1),
+        'on_block': -round((recovery + active * 0.4) * FRAME_RATE, 1),
+        'on_hit': round((active * 0.4 - recover) * FRAME_RATE, 1),
     }
 
 
@@ -472,7 +567,7 @@ FIGHTERS = {
             {'dmg': 7, 'kb': 170, 'stun': 0.32, 'range': 76, 'yoff': 16, 'dur': 0.42, 'recover': 0.14},
             {'dmg': 12, 'kb': 300, 'stun': 0.46, 'range': 84, 'yoff': 34, 'dur': 0.54, 'recover': 0.18},
         ],
-        'skill': {'dmg': 14, 'kb': 340, 'stun': 0.45, 'dur': 0.60, 'kind': 'wave', 'energy': 25},
+        'skill': {'dmg': 14, 'kb': 340, 'stun': 0.45, 'dur': 0.60, 'kind': 'wave', 'energy': SKILL_ENERGY_COST},
         'super': {'dmg': 32, 'kb': 540, 'stun': 0.70, 'dur': 0.85, 'kind': 'slam', 'energy': 80},
     },
     'zero': {
@@ -484,7 +579,7 @@ FIGHTERS = {
             {'dmg': 7, 'kb': 160, 'stun': 0.31, 'range': 72, 'yoff': 14, 'dur': 0.36, 'recover': 0.12},
             {'dmg': 10, 'kb': 280, 'stun': 0.42, 'range': 80, 'yoff': 28, 'dur': 0.48, 'recover': 0.16},
         ],
-        'skill': {'dmg': 13, 'kb': 330, 'stun': 0.42, 'dur': 0.55, 'kind': 'dash', 'energy': 25},
+        'skill': {'dmg': 13, 'kb': 330, 'stun': 0.42, 'dur': 0.55, 'kind': 'dash', 'energy': SKILL_ENERGY_COST},
         'super': {'dmg': 34, 'kb': 500, 'stun': 0.65, 'dur': 1.00, 'kind': 'multidash', 'energy': 80},
     },
     'iron': {
@@ -496,7 +591,7 @@ FIGHTERS = {
             {'dmg': 9, 'kb': 180, 'stun': 0.34, 'range': 84, 'yoff': 18, 'dur': 0.46, 'recover': 0.16},
             {'dmg': 13, 'kb': 320, 'stun': 0.48, 'range': 92, 'yoff': 36, 'dur': 0.58, 'recover': 0.20},
         ],
-        'skill': {'dmg': 0, 'kb': 0, 'stun': 0.0, 'dur': 0.55, 'kind': 'armor', 'energy': 25},
+        'skill': {'dmg': 0, 'kb': 0, 'stun': 0.0, 'dur': 0.55, 'kind': 'armor', 'energy': SKILL_ENERGY_COST},
         'super': {'dmg': 36, 'kb': 560, 'stun': 0.75, 'dur': 0.90, 'kind': 'slam', 'energy': 80},
     },
     'yan': {
@@ -508,7 +603,7 @@ FIGHTERS = {
             {'dmg': 7, 'kb': 165, 'stun': 0.31, 'range': 76, 'yoff': 16, 'dur': 0.40, 'recover': 0.14},
             {'dmg': 11, 'kb': 290, 'stun': 0.44, 'range': 84, 'yoff': 32, 'dur': 0.52, 'recover': 0.18},
         ],
-        'skill': {'dmg': 14, 'kb': 330, 'stun': 0.44, 'dur': 0.60, 'kind': 'wave', 'energy': 25},
+        'skill': {'dmg': 14, 'kb': 330, 'stun': 0.44, 'dur': 0.60, 'kind': 'wave', 'energy': SKILL_ENERGY_COST},
         'super': {'dmg': 33, 'kb': 520, 'stun': 0.70, 'dur': 0.95, 'kind': 'storm', 'energy': 80},
     },
     'yao': {
@@ -520,7 +615,7 @@ FIGHTERS = {
             {'dmg': 6, 'kb': 155, 'stun': 0.30, 'range': 80, 'yoff': 14, 'dur': 0.36, 'recover': 0.12},
             {'dmg': 9, 'kb': 270, 'stun': 0.42, 'range': 88, 'yoff': 28, 'dur': 0.48, 'recover': 0.16},
         ],
-        'skill': {'dmg': 12, 'kb': 300, 'stun': 0.40, 'dur': 0.65, 'kind': 'fan', 'energy': 25},
+        'skill': {'dmg': 12, 'kb': 300, 'stun': 0.40, 'dur': 0.65, 'kind': 'fan', 'energy': SKILL_ENERGY_COST},
         'super': {'dmg': 30, 'kb': 420, 'stun': 0.55, 'dur': 1.10, 'kind': 'barrage', 'energy': 80},
     },
     'kago': {
@@ -532,7 +627,7 @@ FIGHTERS = {
             {'dmg': 8, 'kb': 175, 'stun': 0.33, 'range': 72, 'yoff': 16, 'dur': 0.44, 'recover': 0.15},
             {'dmg': 12, 'kb': 310, 'stun': 0.47, 'range': 80, 'yoff': 34, 'dur': 0.56, 'recover': 0.19},
         ],
-        'skill': {'dmg': 15, 'kb': 420, 'stun': 0.52, 'dur': 0.58, 'kind': 'grab', 'energy': 25},
+        'skill': {'dmg': 15, 'kb': 420, 'stun': 0.52, 'dur': 0.58, 'kind': 'grab', 'energy': SKILL_ENERGY_COST},
         'super': {'dmg': 36, 'kb': 120, 'stun': 0.30, 'dur': 1.15, 'kind': 'multidash', 'energy': 80},
     },
     'ling': {
@@ -544,7 +639,7 @@ FIGHTERS = {
             {'dmg': 7, 'kb': 165, 'stun': 0.31, 'range': 78, 'yoff': 16, 'dur': 0.38, 'recover': 0.13},
             {'dmg': 11, 'kb': 295, 'stun': 0.45, 'range': 86, 'yoff': 32, 'dur': 0.50, 'recover': 0.17},
         ],
-        'skill': {'dmg': 15, 'kb': 180, 'stun': 0.22, 'dur': 0.95, 'kind': 'multidash', 'energy': 25},
+        'skill': {'dmg': 15, 'kb': 180, 'stun': 0.22, 'dur': 0.95, 'kind': 'multidash', 'energy': SKILL_ENERGY_COST},
         'super': {'dmg': 36, 'kb': 130, 'stun': 0.25, 'dur': 1.25, 'kind': 'multidash', 'energy': 80},
     },
     'thunder': {
@@ -556,7 +651,7 @@ FIGHTERS = {
             {'dmg': 6, 'kb': 155, 'stun': 0.29, 'range': 74, 'yoff': 14, 'dur': 0.34, 'recover': 0.11},
             {'dmg': 10, 'kb': 270, 'stun': 0.40, 'range': 82, 'yoff': 28, 'dur': 0.46, 'recover': 0.15},
         ],
-        'skill': {'dmg': 13, 'kb': 260, 'stun': 0.40, 'dur': 0.50, 'kind': 'blink', 'energy': 25},
+        'skill': {'dmg': 13, 'kb': 260, 'stun': 0.40, 'dur': 0.50, 'kind': 'blink', 'energy': SKILL_ENERGY_COST},
         'super': {'dmg': 32, 'kb': 360, 'stun': 0.50, 'dur': 1.05, 'kind': 'thunder', 'energy': 80},
     },
 }
@@ -692,7 +787,7 @@ _FONT_PATHS = (
 def recv_line(sock, buf):
     """从非阻塞套接字读取，返回 (消息列表, 剩余缓冲)；断开返回 None。"""
     try:
-        data = sock.recv(65536)
+        data = sock.recv(NET_RECV_BUF)
         if not data:
             return None
         buf += data
@@ -723,7 +818,7 @@ def send_json(sock, obj):
 
 
 class NetHost:
-    """房主：绑定 PORT_BASE 起前 10 个端口，等待客人连接。"""
+    """房主：绑定 PORT_BASE 起前 NET_PORT_SCAN 个端口，等待客人连接。"""
 
     def __init__(self):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -731,7 +826,7 @@ class NetHost:
         self.sock.setblocking(False)
         self.port = PORT_BASE
         bound = False
-        for i in range(10):
+        for i in range(NET_PORT_SCAN):
             try:
                 self.sock.bind(('0.0.0.0', PORT_BASE + i))
                 self.port = PORT_BASE + i
@@ -811,7 +906,7 @@ class NetClient:
 
     def __init__(self, ip, port=PORT_BASE):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.sock.settimeout(4.0)
+        self.sock.settimeout(NET_CONNECT_TIMEOUT)
         self.sock.connect((ip, port))
         self.sock.setblocking(False)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -885,42 +980,46 @@ def client_input_mask(inp):
 
 
 def dummy_fighter(sd):
-    """从状态字典还原一个临时 Fighter 用于演示/校验。"""
-    f = Fighter(0, sd['def_id'])
-    f.x = fx(sd['x'])
-    f.y = fx(sd['y'])
-    f.dir = sd['dir']
-    f.hp = fx(sd['hp'])
-    f.trail_hp = fx(sd['trail'])
-    f.energy = fx(sd['energy'])
-    f.state = sd['state']
-    f.chain = sd['chain']
-    f.hitstun = fx2(sd['hitstun'])
-    f.on_ground = sd['on_g']
-    f.ko_t = fx2(sd['ko_t'])
-    f.win_t = fx2(sd['win_t'])
-    f.flash = fx2(sd['flash'])
-    f.anim = fx2(sd['anim'])
-    f.pose = sd['pose']
-    f.def_buff_t = fx2(sd.get('def_buff', 0.0))
-    f.def_id = sd['def_id']
-    f.guard_gauge = fx(sd.get('gauge', CONFIG['guard_gauge_max']))
-    f.combo = sd.get('combo', 0)
-    f.combo_t = fx2(sd.get('combo_t', 0.0))
-    f.juggle = sd.get('juggle', 0)
-    f.break_t = fx2(sd.get('break_t', 0.0))
-    f.crouch = sd.get('crouch', False)
-    f.hit_dmg = fx(sd.get('hit_dmg', 0.0))
-    f.perfect_flash = sd.get('perfect', False)
-    f.down_t = fx2(sd.get('down_t', 0.0))
-    f.tech_t = fx2(sd.get('tech_t', 0.0))
-    f.tech_used = sd.get('tech_used', False)
-    f.combo_hit = sd.get('combo_hit', 0)
+    """从状态字典还原一个临时 Fighter 用于演示/校验；远端数值做边界收敛。"""
+    if not isinstance(sd, dict):
+        sd = {}
+    def_id = safe_pick_key(sd.get('def_id'), 'rex')
+    f = Fighter(0, def_id)
+    f.x = safe_state_num(sd.get('x'), 0, W)
+    f.y = safe_state_num(sd.get('y'), 0, H)
+    f.dir = 1 if sd.get('dir', 1) >= 0 else -1
+    f.hp = safe_state_num(sd.get('hp'), 0, f.defd['hp'])
+    f.trail_hp = safe_state_num(sd.get('trail'), 0, f.defd['hp'])
+    f.energy = safe_state_num(sd.get('energy'), 0, ENERGY_MAX)
+    f.state = sd['state'] if isinstance(sd.get('state'), str) else 'idle'
+    f.chain = safe_state_num(sd.get('chain'), 0, 8, 0)
+    f.hitstun = safe_state_num(sd.get('hitstun'), 0, 10.0)
+    f.on_ground = bool(sd.get('on_g', True))
+    f.ko_t = safe_state_num(sd.get('ko_t'), 0, 10.0)
+    f.win_t = safe_state_num(sd.get('win_t'), 0, 10.0)
+    f.flash = safe_state_num(sd.get('flash'), 0, 1.0)
+    f.anim = safe_state_num(sd.get('anim'), 0, 10.0)
+    f.pose = sd['pose'] if isinstance(sd.get('pose'), str) else 'idle'
+    f.def_buff_t = safe_state_num(sd.get('def_buff'), 0, 10.0)
+    f.def_id = def_id
+    f.guard_gauge = safe_state_num(sd.get('gauge'), 0, CONFIG['guard_gauge_max'])
+    f.combo = int(safe_state_num(sd.get('combo'), 0, 99, 0))
+    f.combo_t = safe_state_num(sd.get('combo_t'), 0, CONFIG['combo_window'])
+    f.juggle = int(safe_state_num(sd.get('juggle'), 0, CONFIG['juggle_max'], 0))
+    f.break_t = safe_state_num(sd.get('break_t'), 0, CONFIG['guard_break_stun'])
+    f.crouch = bool(sd.get('crouch', False))
+    f.hit_dmg = safe_state_num(sd.get('hit_dmg'), 0, 9999.0)
+    f.perfect_flash = bool(sd.get('perfect', False))
+    f.down_t = safe_state_num(sd.get('down_t'), 0, CONFIG['down_stun'])
+    f.tech_t = safe_state_num(sd.get('tech_t'), 0, CONFIG['tech_roll_window'])
+    f.tech_used = bool(sd.get('tech_used', False))
+    f.combo_hit = int(safe_state_num(sd.get('combo_hit'), 0, 99, 0))
     if sd.get('act_k'):
         f.act = {
             'kind': sd['act_k'],
-            'def': {'dur': sd['act_dur']},
-            't': sd['act_t'], 'dur': sd['act_dur'],
+            'def': {'dur': safe_state_num(sd.get('act_dur'), 0, 10.0)},
+            't': safe_state_num(sd.get('act_t'), 0, 10.0),
+            'dur': safe_state_num(sd.get('act_dur'), 0, 10.0),
             'mhits': [], 'slam_done': False,
         }
     else:
@@ -936,7 +1035,7 @@ class Fighter:
         self.id = fid
         self.def_id = def_id
         self.defd = FIGHTERS[def_id]
-        self.x = 220 if fid == 0 else 740
+        self.x = SPAWN_X[fid]
         self.y = GROUND
         self.vx = 0.0
         self.vy = 0.0
@@ -996,7 +1095,7 @@ class Fighter:
         self.dir_buf_t = 0.0      # 轨迹有效时长（秒）
 
     def reset_round(self):
-        self.x = 220 if self.id == 0 else 740
+        self.x = SPAWN_X[self.id]
         self.y = GROUND
         self.vx = 0.0
         self.vy = 0.0
@@ -1188,8 +1287,8 @@ class Fighter:
 
     def apply_physics(self, other, dt):
         self.vy += GRAV * dt
-        if self.vy > 1500:
-            self.vy = 1500
+        if self.vy > CONFIG['max_fall']:
+            self.vy = CONFIG['max_fall']
         self.x += self.vx * dt
         self.y += self.vy * dt
         if self.y >= GROUND:
@@ -1199,8 +1298,9 @@ class Fighter:
         clamp_wall(self)
         # 近身推挤（按反汇编：self 在右则 self 右推、other 左推）
         dx = self.x - other.x
-        if abs(dx) < 46 and abs(self.y - other.y) < 90:
-            push = (46 - abs(dx)) * 0.5 + 0.5
+        push_range = CONFIG['body_push_range']
+        if abs(dx) < push_range and abs(self.y - other.y) < CONFIG['body_push_y']:
+            push = (push_range - abs(dx)) * 0.5 + 0.5
             if self.x > other.x:
                 self.x += push
                 other.x -= push
@@ -1240,7 +1340,7 @@ class Fighter:
         if a['dash_v']:
             self.x += a['dash_v'] * dt * self.dir
             clamp_wall(self)
-            a['dash_v'] *= 0.9
+            a['dash_v'] *= CONFIG['dash_decay']
 
         # 多段突进类（skill multidash / super multidash）
         if kind == 'multidash':
@@ -1375,14 +1475,14 @@ class Fighter:
             if perfect:
                 dmg = max(1, int(round(d['dmg'] * CONFIG['perfect_guard_dmg'])))
             else:
-                dmg = max(1, int(round(d['dmg'] * 0.35)))
+                dmg = max(1, int(round(d['dmg'] * CONFIG['block_dmg_scale'])))
         elif is_throw:
             dmg = CONFIG['throw_dmg']
         else:
             dmg = d['dmg']
 
         if other.def_buff_t > 0 and dmg > 0:
-            dmg = max(1, int(round(dmg * 0.5)))
+            dmg = max(1, int(round(dmg * CONFIG['def_buff_dmg_scale'])))
 
         other.hp = max(0.0, other.hp - dmg)
         other.flash = 1.0
@@ -1396,12 +1496,12 @@ class Fighter:
                 g.events.append({'t': 'text', 'x': other.x, 'y': other.y - 138,
                                  's': '完美格挡!', 'c': GOLD, 'z': 22})
                 g.shake = max(g.shake, 6.0)
-                f.vx = -f.dir * 220
+                f.vx = -f.dir * CONFIG['perfect_guard_push']
                 if f.state in ('attack', 'skill', 'super'):
                     f.state = 'hit'
                     f.hitstun = CONFIG['perfect_guard_stun']
                     f.act = None
-                other.energy = min(ENERGY_MAX, other.energy + 6)
+                other.energy = min(ENERGY_MAX, other.energy + CONFIG['perfect_guard_energy'])
                 return
 
             # 普通格挡：防御值消耗，耗尽进入破防
@@ -1409,14 +1509,14 @@ class Fighter:
             g.sfx.play('guard')
             g.events.append({'t': 'text', 'x': other.x, 'y': other.y - 118,
                              's': '防', 'c': (159, 178, 216), 'z': 15})
-            other.vx = f.dir * d['kb'] * 0.3
-            f.vx = -f.dir * 150
+            other.vx = f.dir * d['kb'] * CONFIG['block_def_push_scale']
+            f.vx = -f.dir * CONFIG['block_atk_push']
             f.energy = min(ENERGY_MAX, f.energy + ENERGY_BLOCK)
             if other.guard_gauge <= 0:
                 other.guard_gauge = 0.0
                 other.state = 'break'
                 other.break_t = CONFIG['guard_break_stun']
-                other.vx = f.dir * d['kb'] * 0.6
+                other.vx = f.dir * d['kb'] * CONFIG['break_def_push_scale']
                 g.events.append({'t': 'text', 'x': other.x, 'y': other.y - 138,
                                  's': '破防!', 'c': GOLD, 'z': 28})
                 g.shake = max(g.shake, 10.0)
@@ -1432,7 +1532,7 @@ class Fighter:
 
         # 连击累计（记在受击方身上，HUD 展示攻击者连段视角）
         other.combo += 1
-        other.combo_t = 1.4
+        other.combo_t = CONFIG['combo_window']
         other.hit_dmg += dmg
         f.combo_hit = other.combo
         # 受击后重置受身可用次数，开启受身输入窗口
@@ -1440,13 +1540,13 @@ class Fighter:
         other.tech_t = CONFIG.get('tech_roll_window', 0.30)
 
         if kind == 'super' or is_throw:
-            other.vy = 420 if not juggle_blocked else 120
-            f.energy = min(ENERGY_MAX, f.energy + ENERGY_HIT * 0.5)
+            other.vy = CONFIG['juggle_up'] if not juggle_blocked else CONFIG['juggle_up_blocked']
+            f.energy = min(ENERGY_MAX, f.energy + ENERGY_HIT * CONFIG['energy_super_hit'])
         else:
-            if not juggle_blocked and d.get('kb', 0) > 200:
-                other.vy = 260
+            if not juggle_blocked and d.get('kb', 0) > CONFIG['juggle_light_min_kb']:
+                other.vy = CONFIG['juggle_light_up']
             f.energy = min(ENERGY_MAX, f.energy + ENERGY_HIT)
-        other.energy = min(ENERGY_MAX, other.energy + ENERGY_HIT * 0.6)
+        other.energy = min(ENERGY_MAX, other.energy + ENERGY_HIT * CONFIG['energy_defender_hit'])
 
         # 命中顿帧（hit-stop）：由主循环读取 g.hitstop 暂停双方推进
         g.hitstop = CONFIG['hitstop']
@@ -1716,7 +1816,7 @@ def input_scheme(g):
 def ai_input(f, g):
     other = g.fighters[1 - f.id]
     lv = AI_LEVELS[clamp(f.ai_diff, 0, 2)]
-    f.ai_t -= 1 / 60
+    f.ai_t -= 1 / FRAME_RATE
     dx = other.x - f.x
     absd = abs(dx)
     d = 1 if dx >= 0 else -1
@@ -1762,7 +1862,7 @@ def ai_input(f, g):
         scores['super'] += lv['super'] * 0.5
     if other.state == 'hit' and not other.on_ground:
         scores['attack'] += 0.4  # 浮空追打倾向
-    if f.energy >= 25 and f.energy < ENERGY_MAX and opp_close:
+    if f.energy >= SKILL_ENERGY_COST and f.energy < ENERGY_MAX and opp_close:
         scores['skill'] += lv['skill']
     if f.energy >= ENERGY_MAX:
         scores['super'] += lv['super'] + (0.4 if opp_close else 0.0)
@@ -1795,7 +1895,7 @@ def ai_input(f, g):
             f.ai_guard_t = rnd(0.35, 0.9)
 
     if f.state == 'guard':
-        f.ai_guard_t -= 1 / 60
+        f.ai_guard_t -= 1 / FRAME_RATE
         if f.ai_guard_t <= 0:
             f.ai_plan = 'approach'
 
@@ -1837,7 +1937,7 @@ def update_fighter(f, other, g, dt, inp):
     f.flash = max(0.0, f.flash - dt * 5)
     f.def_buff_t = max(0.0, f.def_buff_t - dt)
     # 预输入缓冲衰减（帧数折算秒）
-    frame = 1 / 60
+    frame = 1 / FRAME_RATE
     f.buf_atk = max(0, f.buf_atk - 1)
     f.buf_skill = max(0, f.buf_skill - 1)
     f.buf_super = max(0, f.buf_super - 1)
@@ -1856,8 +1956,8 @@ def update_fighter(f, other, g, dt, inp):
         f.energy = min(ENERGY_MAX, f.energy + ENERGY_REG * dt)
     else:
         # 站立/战斗过程中能量随时间缓慢回复
-        f.energy = min(ENERGY_MAX, f.energy + ENERGY_REG * 0.2 * dt)
-    f.trail_hp -= dt * 36
+        f.energy = min(ENERGY_MAX, f.energy + ENERGY_REG * CONFIG['energy_reg_combat'] * dt)
+    f.trail_hp -= dt * CONFIG['trail_hp_decay']
     if f.trail_hp < f.hp:
         f.trail_hp = f.hp
 
@@ -1896,7 +1996,7 @@ def update_fighter(f, other, g, dt, inp):
             if inp.get('jump') and not f.tech_used:
                 f.tech_used = True
                 f.hitstun *= CONFIG.get('tech_stun_save', 0.6)
-                f.vy = -260
+                f.vy = CONFIG['tech_launch_vy']
                 f.on_ground = False
                 f.down_t = 0.0
                 g.events.append({'t': 'text', 'x': f.x, 'y': f.y - 130,
@@ -1933,7 +2033,7 @@ def update_fighter(f, other, g, dt, inp):
             if inp.get('jump') and not f.tech_used:
                 f.tech_used = True
                 f.down_t = 0.0
-                f.vy = -300
+                f.vy = CONFIG['tech_stand_vy']
                 f.on_ground = False
                 g.events.append({'t': 'text', 'x': f.x, 'y': f.y - 130,
                                  's': '受身起身!', 'c': (170, 220, 255), 'z': 20})
@@ -2191,8 +2291,8 @@ class Game:
         # C2 回滚预留：最近 N 帧状态快照环形缓冲（输入预测/重模拟的桩位，本地可存取）
         self.snapshots = []
         self.snap_cap = int(CONFIG.get('rollback_snapshots', 12))
-        self.host_ip = '127.0.0.1'
-        self.ip_buf = '192.168.'
+        self.host_ip = LOOPBACK_IP
+        self.ip_buf = IP_PREFIX_HINT
         self.kb_scheme = 'wasd'
         self.ai_diff = 1
         self.diff_idx = 1
@@ -2740,8 +2840,8 @@ def draw_train_panel(surf, g):
         surf.blit(font(11).render(
             '%s  dmg=%s  startup=%.0f active=%.0f recovery=%.0f' % (
                 label, d.get('dmg', 0),
-                d.get('startup', 0) * 60, d.get('active', 0) * 60,
-                d.get('recovery', 0) * 60), True, (180, 196, 225)),
+                d.get('startup', 0) * FRAME_RATE, d.get('active', 0) * FRAME_RATE,
+                d.get('recovery', 0) * FRAME_RATE), True, (180, 196, 225)),
             (20, y))
         y += 16
 
@@ -3146,6 +3246,9 @@ def update_room_host(g):
         drop_connection(g, '监听中断，已返回菜单')
         return
     for m in msgs:
+        m = net_message(m, NET_MSG_TYPES['room'])
+        if m is None:
+            continue
         if m['t'] == 'join':
             g.pick = [0, 1]
             g.ready = [False, False]
@@ -3285,8 +3388,11 @@ def update_select(g, dt):
             drop_connection(g, '对手已断开连接')
             return
         for m in msgs:
+            m = net_message(m, NET_MSG_TYPES['select'])
+            if m is None:
+                continue
             if m['t'] == 'pick':
-                g.pick[1] = m['p']
+                g.pick[1] = safe_pick_id(m.get('p'), g.pick[1])
                 g.ready[1] = True
                 g.sfx.play('confirm')
             elif m['t'] == 'quit':
@@ -3319,10 +3425,13 @@ def update_select(g, dt):
             drop_connection(g, '与房主的连接已断开')
             return
         for m in msgs:
+            m = net_message(m, NET_MSG_TYPES['select'])
+            if m is None:
+                continue
             if m['t'] == 'start':
                 g.fighters = [
-                    Fighter(0, m.get('p0', 'rex')),
-                    Fighter(1, m.get('p1', 'zero')),
+                    Fighter(0, safe_pick_key(m.get('p0'), 'rex')),
+                    Fighter(1, safe_pick_key(m.get('p1'), 'zero')),
                 ]
                 start_round(g, 1)
                 g.state = 'fight'
@@ -3367,8 +3476,11 @@ def update_fight_mode(g, dt):
             drop_connection(g, '对手已断开连接')
             return
         for m in msgs:
+            m = net_message(m, NET_MSG_TYPES['fight'])
+            if m is None:
+                continue
             if m['t'] == 'in':
-                g.fighters[1].net_mask = m.get('k', 0)
+                g.fighters[1].net_mask = safe_mask(m.get('k', 0))
             elif m['t'] == 'quit':
                 drop_connection(g, '对手已退出')
                 return
@@ -3396,16 +3508,22 @@ def update_fight_mode(g, dt):
             drop_connection(g, '与房主的连接已断开')
             return
         for m in msgs:
+            m = net_message(m, NET_MSG_TYPES['fight'])
+            if m is None:
+                continue
             if m['t'] == 'state':
                 st = m
+                if not isinstance(st.get('f'), list) or not isinstance(st.get('ev'), list):
+                    continue
                 g.fighters = [dummy_fighter(sd) for sd in st['f']]
-                g.round = st['round']
-                g.time = st['time']
-                g.wins = st['wins']
-                g.intro = st['intro']
-                g.round_end = st['round_end']
-                g.end_t = st['end_t']
-                if st['match_end']:
+                g.round = int(safe_state_num(st.get('round'), 0, ROUNDS, 1))
+                g.time = safe_state_num(st.get('time'), 0, ROUND_TIME, ROUND_TIME)
+                g.wins = [int(safe_state_num(st['wins'][0], 0, 99, 0)) if isinstance(st.get('wins'), list) and len(st['wins']) > 0 else 0,
+                          int(safe_state_num(st['wins'][1], 0, 99, 0)) if isinstance(st.get('wins'), list) and len(st['wins']) > 1 else 0]
+                g.intro = safe_state_num(st.get('intro'), 0, 10.0)
+                g.round_end = st['round_end'] if isinstance(st.get('round_end'), dict) else g.round_end
+                g.end_t = safe_state_num(st.get('end_t'), 0, 10.0)
+                if bool(st.get('match_end', False)):
                     g.state = 'match_end'
                 consume_events(g, st['ev'])
             elif m['t'] == 'toselect':
@@ -3413,8 +3531,8 @@ def update_fight_mode(g, dt):
                 g.ready = [False, False]
             elif m['t'] == 'start':
                 g.fighters = [
-                    Fighter(0, m.get('p0', 'rex')),
-                    Fighter(1, m.get('p1', 'zero')),
+                    Fighter(0, safe_pick_key(m.get('p0'), 'rex')),
+                    Fighter(1, safe_pick_key(m.get('p1'), 'zero')),
                 ]
                 start_round(g, 1)
                 g.state = 'fight'
@@ -3454,6 +3572,9 @@ def update_match_end(g, dt):
             drop_connection(g, '对手已断开连接')
             return
         for m in msgs:
+            m = net_message(m, NET_MSG_TYPES['end'])
+            if m is None:
+                continue
             if m['t'] == 'quit':
                 drop_connection(g, '对手已退出')
                 return
@@ -3477,10 +3598,13 @@ def update_match_end(g, dt):
             drop_connection(g, '与房主的连接已断开')
             return
         for m in msgs:
+            m = net_message(m, NET_MSG_TYPES['end'])
+            if m is None:
+                continue
             if m['t'] == 'start':
                 g.fighters = [
-                    Fighter(0, m.get('p0', 'rex')),
-                    Fighter(1, m.get('p1', 'zero')),
+                    Fighter(0, safe_pick_key(m.get('p0'), 'rex')),
+                    Fighter(1, safe_pick_key(m.get('p1'), 'zero')),
                 ]
                 start_round(g, 1)
                 g.state = 'fight'
@@ -3511,14 +3635,27 @@ def update_match_end(g, dt):
 
 
 def consume_events(g, evs):
+    if not isinstance(evs, list):
+        return
     for e in evs:
-        if e['t'] == 'text':
+        if not isinstance(e, dict):
+            continue
+        et = e.get('t')
+        if et == 'text':
+            if not all(k in e for k in ('x', 'y', 's', 'c', 'z')):
+                continue
             g.floats.append({
-                'x': e['x'], 'y': e['y'], 's': e['s'],
-                'c': tuple(e['c']), 'z': e['z'], 't': 0.0, 'life': 0.9,
+                'x': safe_state_num(e['x'], 0, W), 'y': safe_state_num(e['y'], 0, H),
+                's': e['s'] if isinstance(e['s'], str) else '',
+                'c': tuple(e['c']) if isinstance(e['c'], (list, tuple)) else (255, 255, 255),
+                'z': int(safe_state_num(e['z'], 0, 99, 20)), 't': 0.0, 'life': 0.9,
             })
-        elif e['t'] == 'spark':
-            spawn_sparks(g, e['x'], e['y'], tuple(e['c']), e['n'])
+        elif et == 'spark':
+            if not all(k in e for k in ('x', 'y', 'c', 'n')):
+                continue
+            spawn_sparks(g, safe_state_num(e['x'], 0, W), safe_state_num(e['y'], 0, H),
+                         tuple(e['c']) if isinstance(e['c'], (list, tuple)) else (255, 255, 255),
+                         int(safe_state_num(e['n'], 0, 50, 8)))
 
 
 def menu_activate(g):
@@ -3744,7 +3881,7 @@ def main():
     running = True
 
     while running:
-        dt = clock.tick(60) / 1000.0
+        dt = clock.tick(FRAME_RATE) / 1000.0
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 running = False
@@ -3775,9 +3912,9 @@ def main():
 
                 # D4 音量档位：N 减一档，B 加一档（0~1，5 档）
                 if e.key in (pygame.K_n, pygame.K_b):
-                    step = 0.2
+                    vol_step = 0.2
                     cur = CONFIG.get('volume', 0.8)
-                    cur = cur - step if e.key == pygame.K_n else cur + step
+                    cur = cur - vol_step if e.key == pygame.K_n else cur + vol_step
                     g.sfx.set_volume(cur)
                     if CONFIG.get('mute'):
                         CONFIG['mute'] = False
@@ -3839,3 +3976,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
