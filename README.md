@@ -65,11 +65,9 @@ python street_duel.py
 | --- | --- |
 | `street_duel.py` | 单文件源码：常量、数据表、Fighter 状态机、命中/物理、特效投射物、AI/网络/输入、界面渲染、事件循环 |
 | `config.json` | 可调机制参数外置配置（缓冲/取消/顿帧/防御值/投技/拆投/受身/AI 反应/联机延迟/快照/音量/BGM 等），缺失或损坏时回退代码默认值 |
-| `_src/regression.py` | 无头自动化回归集：物理/命中/连击/防御/破防/投技/拆投/受身/缓冲/帧段/序列化往返/AI/训练场/版边反弹/复合指令/定点化往返 |
-| `_src/preflight.py` | 打包前自检：语法/符号/角色表/配置对齐/实例化 |
-| `_src/balance_report.py` | 平衡数据基准报告，导出全角色伤害/帧数/能量/离散度到 `_src/balance_baseline.md` |
-| `_src/smoke_*.py` | 真实 pygame 无头验收脚本（`SDL_VIDEODRIVER=dummy`，不弹窗） |
-| `_src/tables.json` / `top_tables.json` | 从字节码求值提取的角色/技能/造型表 |
+| `_src/run_checks.py` | 综合自检/回归/冒烟统一入口：`preflight` 语法/符号/配置自检、`regression` 无头自动化回归、`smoke` stub 状态/动作/渲染冒烟；`--render` 真实 pygame dummy 验收、`--balance` 刷新基准报告、`--shots` 导出状态帧 |
+| `_src/balance_baseline.md` | 平衡数据基准报告：全角色伤害/帧数/能量/离散度（由 `run_checks.py --balance` 导出） |
+| `_src/market/` | 各版本市场投递元数据清单（verCode / verName / 包名） |
 | `docs/` | GitHub Pages 官网落地页与截图 |
 | `使用说明.txt` | 原版玩法、键位、角色与规则权威口径 |
 
@@ -77,10 +75,10 @@ python street_duel.py
 
 ```bat
 python -m py_compile street_duel.py      # 编译校验
-python _src\regression.py                # 无头回归集（退出码 0 全绿）
-python _src\preflight.py                 # 打包前自检
-python _src\balance_report.py            # 刷新平衡基准报告
-python _src\smoke_real.py                # 真实 pygame 无头验收（需 SDL dummy 驱动）
+python _src\run_checks.py                 # 自检 + 回归 + stub 冒烟（退出码 0 全绿）
+python _src\run_checks.py --render        # 真实 pygame dummy 无头验收（需装 pygame）
+python _src\run_checks.py --balance       # 刷新平衡基准报告
+python _src\run_checks.py --all           # 跑全部阶段
 ```
 
 ## 文档索引

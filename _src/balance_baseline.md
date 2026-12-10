@@ -1,6 +1,6 @@
 # 平衡数据回归基准报告（B4）
 
-> 由 `_src/balance_report.py` 从源码数据表自动导出，用于后续调平衡时对照回归。
+> 由 `_src/run_checks.py --balance` 从源码数据表自动导出，用于后续调平衡时对照回归。
 > 帧数按 60fps 折算；`on_block` 为被防后攻防差值（帧，负值表示可被惩罚）；`on_hit` 为命中后帧差。
 
 ## 全局参数
@@ -36,6 +36,28 @@
 | `net_input_delay` | 2 |
 | `net_heartbeat` | 1.0 |
 | `rollback_snapshots` | 12 |
+| `max_fall` | 1500.0 |
+| `body_push_range` | 46.0 |
+| `body_push_y` | 90.0 |
+| `combo_window` | 1.4 |
+| `juggle_up` | 420.0 |
+| `juggle_up_blocked` | 120.0 |
+| `juggle_light_up` | 260.0 |
+| `juggle_light_min_kb` | 200 |
+| `tech_launch_vy` | -260.0 |
+| `tech_stand_vy` | -300.0 |
+| `trail_hp_decay` | 36.0 |
+| `dash_decay` | 0.9 |
+| `energy_reg_combat` | 0.2 |
+| `energy_super_hit` | 0.5 |
+| `energy_defender_hit` | 0.6 |
+| `block_dmg_scale` | 0.35 |
+| `def_buff_dmg_scale` | 0.5 |
+| `perfect_guard_push` | 220.0 |
+| `perfect_guard_energy` | 6.0 |
+| `block_def_push_scale` | 0.3 |
+| `block_atk_push` | 150.0 |
+| `break_def_push_scale` | 0.6 |
 
 - 血量统一：100；能量上限：80；技能耗能量见各表；必杀满能量释放（80）。
 - 防御：单次格挡耗防御值 9.0，站立每秒回复 14.0，破防硬直 0.7s；
