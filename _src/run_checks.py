@@ -742,7 +742,9 @@ def stage_render_real():
 
 def load_module_real():
     """真实 pygame 环境下加载源码（不经 stub）。"""
-    sys.modules.pop('pygame', None)
+    for name in list(sys.modules):
+        if name == 'pygame' or name.startswith('pygame.'):
+            sys.modules.pop(name, None)
     spec = importlib.util.spec_from_file_location('street_duel', SRC)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
