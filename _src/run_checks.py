@@ -523,6 +523,47 @@ def stage_regression(mod):
     check('未知姿态回帧 0', mod.pose_frame(p0, 'ghost') == 0)
 
 
+def stage_robustness(mod):
+    print('\n==== [robustness] 健壮性/边界兜底 ====')
+    # 1. 配置数值校验：非法/越界回退默认与下限
+    check('配置守卫防御值下限 ≥1', mod.CONFIG['guard_gauge_max'] >= 1.0)
+    check('配置重力已映射', abs(mod.CONFIG['gravity'] - 2400.0) < 1e-6)
+    check('模块常量 GRAV 与配置对齐', abs(mod.GRAV - mod.CONFIG['gravity']) < 1e-6)
+    check('模块常量 ENERGY_MAX 与配置对齐', abs(mod.ENERGY_MAX - mod.CONFIG['energy_max']) < 1e-6)
+    check('非法数值回退默认', mod._num_coerce('energy_reg', 'bad', 5.0) == 5.0)
+    check('下限钳制生效', mod._num_coerce('guard_gauge_max', 0, 100.0) >= 1.0)
+    check('负速度配置不被钳成 0', mod.CONFIG['tech_launch_vy'] < 0 and mod.CONFIG['tech_stand_vy'] < 0)
+
+    # 2. 安全时间戳
+    now = 1700000000.0
+    check('ts 非数值回退当前时刻', mod._safe_ts('abc', now) == now)
+    check('ts None 回退当前时刻', mod._safe_ts(None, now) == now)
+    check('ts 数值透传', abs(mod._safe_ts(now - 5.0, now) - (now - 5.0)) < 1e-9)
+
+    # 3. reset_round 字段复位
+    f = mod.Fighter(0, 'rex')
+    f.anim = 0.8; f.pose = 'hit'; f.def_buff_t = 0.5
+    f.ai_plan = 'super'; f.ai_act_done = False; f.ai_guard_t = 0.4
+    f.net_mask = 7; f.net_prev = 3; f.net_delay_buf = [1, 2]; f.net_last_ping = 1.0
+    f.reset_round()
+    check('复位后姿态 idle', f.pose == 'idle')
+    check('复位后无防御增益', f.def_buff_t == 0.0)
+    check('复位后 AI 计划重置', f.ai_plan == 'approach' and f.ai_act_done is True)
+    check('复位后远端输入缓冲清空', f.net_delay_buf == [] and f.net_mask == 0 and f.net_prev == 0)
+
+    # 4. 缓冲超限断开：mock sock 持续返回无换行字节
+    class _FatSock:
+        def recv(self, n):
+            return b'x' * (n * 4)
+    res, buf = None, b''
+    for _ in range(20):
+        res = mod.recv_line(_FatSock(), buf)
+        if res is None:
+            break
+        buf = res[1]
+    check('缓冲超限判定断开', res is None)
+
+
 # ---------------------------------------------------------------- 阶段三：stub 冒烟
 
 def stage_smoke_stub(mod):
@@ -889,6 +930,7 @@ def main():
         if mod is None:
             mod = load_module()
         stage_regression(mod)
+        stage_robustness(mod)
     if args.smoke:
         if mod is None:
             mod = load_module()

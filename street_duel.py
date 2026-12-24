@@ -10,6 +10,8 @@
 """
 
 import os
+import sys
+import copy
 import math
 import random
 import json
@@ -43,14 +45,17 @@ NET_TIMEOUT = 5.0          # 联机心跳超时（秒）：超过未收到对端
 NET_CONNECT_TIMEOUT = 4.0  # 客人连接套接字超时（秒）
 NET_PORT_SCAN = 10         # 房主从 PORT_BASE 起依次尝试绑定的端口数
 NET_RECV_BUF = 65536       # 单次套接字接收缓冲上限（字节）
+NET_MAX_BUF = 1 << 20      # 累积待解析缓冲上限（1MB）：超限判定对端恶意，断开防内存膨胀
 FRAME_RATE = 60            # 主循环帧率（fps），缓冲/帧段折算秒用
 LOOPBACK_IP = '127.0.0.1'  # 无可识别局域网地址时的回环兜底
 PROBE_ADDR = ('8.8.8.8', 80)  # UDP 探测本机出口地址用的外部地址（不建连，仅取本地网卡）
 IP_PREFIX_HINT = '192.168.'  # 联机 IP 输入框默认前缀
+IP_MAX_LEN = 15             # 合法 IPv4 最长长度（xxx.xxx.xxx.xxx）
+IP_CHARS = set('0123456789.')  # IP 输入允许字符白名单
 SPAWN_X = (220, 740)       # 双方出生点水平坐标（P1 / P2）
 
-APP_VERSION = '1.2.0'
-APP_VERSION_CODE = 3
+APP_VERSION = '1.2.1'
+APP_VERSION_CODE = 4
 APP_PACKAGE = 'com.street.duel'
 
 SR = 44100
@@ -111,23 +116,67 @@ CONFIG = {
     'block_def_push_scale': 0.3,  # 普通格挡时受击方击退保留比例
     'block_atk_push': 150.0,      # 普通格挡时攻击者反推水平速度
     'break_def_push_scale': 0.6,  # 破防时受击方击退保留比例
+    # physics / energy 嵌套段映射到这里（config.json 可改）
+    'gravity': 2400.0,           # 重力加速度（像素/秒²）
+    'energy_max': 80.0,          # 能量上限
+    'energy_reg': 5.0,           # 待机能量回复（每秒）
+    'energy_hit': 5.0,           # 命中获得能量
+    'energy_block': 3.0,         # 格挡获得能量
+}
+
+# 数值键安全下限（防止配置被改成 0/负数导致除零或物理崩坏）
+_NUMERIC_MIN = {
+    'guard_gauge_max': 1.0, 'max_fall': 1.0, 'throw_range': 1.0,
+    'throw_dmg': 1, 'juggle_light_min_kb': 0, 'gravity': 100.0,
+    'energy_max': 1.0, 'energy_reg': 0.0, 'energy_hit': 0.0,
+    'energy_block': 0.0, 'net_input_delay': 0, 'rollback_snapshots': 0,
 }
 
 
+def _num_coerce(k, v, default):
+    """按默认类型收敛配置数值：非数值回退默认；仅在白名单键内按下限钳制。"""
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return default
+    if k in _NUMERIC_MIN:
+        x = max(x, _NUMERIC_MIN[k])
+    if isinstance(default, int) and not isinstance(default, bool):
+        return int(round(x))
+    return x
+
+
 def _load_external_config():
-    """读取同目录 config.json 覆盖默认 CONFIG；文件缺失/损坏时回退默认，不阻断启动。"""
+    """读取同目录 config.json 覆盖默认 CONFIG；文件缺失/损坏/非法值回退默认，不阻断启动。"""
     cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
     try:
         if os.path.isfile(cfg_path):
             with open(cfg_path, 'r', encoding='utf-8') as fh:
                 data = json.load(fh)
             if isinstance(data, dict):
+                physics = data.get('physics') if isinstance(data.get('physics'), dict) else {}
+                energy = data.get('energy') if isinstance(data.get('energy'), dict) else {}
+                nested = {
+                    'gravity': physics.get('gravity'),
+                    'max_fall': physics.get('max_fall'),
+                    'energy_max': energy.get('max'),
+                    'energy_reg': energy.get('reg'),
+                    'energy_hit': energy.get('hit'),
+                    'energy_block': energy.get('block'),
+                }
+                for k, v in nested.items():
+                    if v is not None and k in CONFIG:
+                        CONFIG[k] = _num_coerce(k, v, CONFIG[k])
                 for k, v in data.items():
-                    if k == 'physics' or k == 'energy':
+                    if k in ('physics', 'energy') or k not in CONFIG:
                         continue
                     if k == 'ai_react_frames' and isinstance(v, list):
                         CONFIG[k] = tuple(v)
-                    elif k in CONFIG:
+                    elif isinstance(CONFIG[k], bool):
+                        CONFIG[k] = bool(v)
+                    elif isinstance(CONFIG[k], (int, float)):
+                        CONFIG[k] = _num_coerce(k, v, CONFIG[k])
+                    else:
                         CONFIG[k] = v
     except Exception:
         # 配置损坏不影响游戏启动，保留默认值
@@ -136,10 +185,25 @@ def _load_external_config():
 
 _load_external_config()
 
+# 物理/能量常量与外置配置对齐，下游继续引用常量名
+GRAV = CONFIG['gravity']
+ENERGY_MAX = CONFIG['energy_max']
+ENERGY_REG = CONFIG['energy_reg']
+ENERGY_HIT = CONFIG['energy_hit']
+ENERGY_BLOCK = CONFIG['energy_block']
+
 
 # ---------------------------------------------------------------------------
 # 基础数学工具（按反汇编核实）
 # ---------------------------------------------------------------------------
+def _warn(msg):
+    """兜底路径留痕：写到 stderr，不中断主循环。"""
+    try:
+        sys.stderr.write('[street-duel] %s\n' % msg)
+    except Exception:
+        pass
+
+
 def clamp(v, a, b):
     if v < a:
         return a
@@ -243,9 +307,9 @@ def record_dir_input(f, inp, dt):
     """记录最近方向轨迹，供复合指令（→↓↘ + 按键）识别；轨迹在指令窗口内有效。"""
     if inp.get('down'):
         sym = 'D'
-    elif inp['right']:
+    elif inp.get('right'):
         sym = 'R'
-    elif inp['left']:
+    elif inp.get('left'):
         sym = 'L'
     else:
         sym = ''
@@ -795,6 +859,9 @@ def recv_line(sock, buf):
         pass
     except OSError:
         return None
+    if len(buf) > NET_MAX_BUF:
+        # 对端持续发送但不换行，缓冲膨胀超限，断开连接
+        return None
 
     msgs = []
     while b'\n' in buf:
@@ -815,6 +882,14 @@ def send_json(sock, obj):
         return True
     except Exception:
         return False
+
+
+def _safe_ts(raw, now):
+    """远端心跳时间戳收敛：非数值回退当前时刻，避免 RTT 计算抛 TypeError。"""
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return now
 
 
 class NetHost:
@@ -868,9 +943,9 @@ class NetHost:
             for m in msgs:
                 if m.get('t') == 'ping':
                     self.last_pong = now
-                    self.rtt = max(0.0, now - m.get('ts', now))
+                    self.rtt = max(0.0, now - _safe_ts(m.get('ts', now), now))
                 elif m.get('t') == 'pong':
-                    self.rtt = max(0.0, now - m.get('ts', now))
+                    self.rtt = max(0.0, now - _safe_ts(m.get('ts', now), now))
         elif now - self.last_recv > NET_TIMEOUT:
             self.close()
             return None
@@ -930,9 +1005,9 @@ class NetClient:
             for m in msgs:
                 if m.get('t') == 'ping':
                     # 应答心跳回 pong，携带时间戳供对端算 RTT
-                    send_json(self.sock, {'t': 'pong', 'ts': m.get('ts', now)})
+                    send_json(self.sock, {'t': 'pong', 'ts': _safe_ts(m.get('ts', now), now)})
                 elif m.get('t') == 'pong':
-                    self.rtt = max(0.0, now - m.get('ts', now))
+                    self.rtt = max(0.0, now - _safe_ts(m.get('ts', now), now))
                 else:
                     kept.append(m)
             msgs = kept
@@ -1077,10 +1152,9 @@ class Fighter:
         self.buf_jump = 0
         self.break_t = 0.0        # 破防硬直剩余
         self.crouch = False
-        self.tech_t = 0.0         # 起身受身窗口（预留）
+        self.tech_t = 0.0         # 受身输入窗口剩余（秒）
         self.down_t = 0.0         # 倒地硬直剩余（A8）
         self.tech_used = False    # 本次倒地/浮空是否已受身（每段硬直限一次）
-        self.tech_t = 0.0         # 受身输入窗口剩余（秒）
         self.throw_tech = False   # 当帧被投方是否已输入拆投指令（一次性，命中后消费）
         self.throw_tech_hold = False  # 拆投指令保持标记（输入边沿写入，命中判定时读取）
         self.throw_tech_t = 0.0   # 拆投指令保持剩余时间（秒），近身窗口内衰减
@@ -1133,6 +1207,18 @@ class Fighter:
         self.perfect_flash = False
         self.dir_buf = []
         self.dir_buf_t = 0.0
+        # 渲染/AI/远端输入残留字段一并复位，避免跨回合继承旧状态
+        self.anim = 0.0
+        self.pose = 'idle'
+        self.def_buff_t = 0.0
+        self.ai_t = 0.0
+        self.ai_plan = 'approach'
+        self.ai_act_done = True
+        self.ai_guard_t = 0.0
+        self.net_mask = 0
+        self.net_prev = 0
+        self.net_delay_buf = []
+        self.net_last_ping = 0.0
 
     # --- 动作 / 战斗行为（已按 update_act / hit_test / deal_hit 反汇编还原） ---
     def make_act(self, idx):
@@ -1879,9 +1965,7 @@ def ai_input(f, g):
     else:
         scores['guard'] += 0.15
 
-    # 选最高分动作，按难度概率加随机扰动
-    for k in scores:
-        scores[k] *= random.uniform(*lv['re']) if False else 1.0
+    # 选最高分动作
     best = max(scores, key=lambda k: scores[k])
 
     if f.state == 'idle' and f.ai_t <= 0:
@@ -2230,11 +2314,13 @@ def update_fight(g, dt):
 
     try:
         update_fighter(f0, f1, g, dt, inp0)
-    except Exception:
+    except Exception as e:
+        _warn('update_fighter P1 兜底复位: %r' % e)
         f0.state = 'idle'; f0.act = None; f0.vx = 0.0
     try:
         update_fighter(f1, f0, g, dt, inp1)
-    except Exception:
+    except Exception as e:
+        _warn('update_fighter P2 兜底复位: %r' % e)
         f1.state = 'idle'; f1.act = None; f1.vx = 0.0
     update_projs(g, dt)
     update_fx(g, dt)
@@ -2762,7 +2848,6 @@ def _draw_fighter_raw(surf, f):
 
 
 def draw_fighter(surf, f):
-    import copy
     tmp = pygame.Surface((200, 220), pygame.SRCALPHA)
     f2 = copy.copy(f)
     f2.x, f2.y = 100, 195
@@ -3266,7 +3351,9 @@ def update_room_host(g):
 
 def update_room_client(g):
     if edge(pygame.K_ESCAPE):
-        g.net = None
+        if g.net:
+            g.net.close()
+            g.net = None
         g.mode = 'local'
         g.net_mode = 'local'
         g.state = 'menu'
@@ -3882,6 +3969,7 @@ def main():
 
     while running:
         dt = clock.tick(FRAME_RATE) / 1000.0
+        dt = min(max(dt, 0.0), 1.0 / 30.0)  # 钳制单帧步长，卡顿掉帧后避免大 dt 位移穿透
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 running = False
@@ -3930,12 +4018,17 @@ def main():
                     if e.key == pygame.K_BACKSPACE:
                         g.ip_buf = g.ip_buf[:-1]
                     elif e.key in (pygame.K_KP_PERIOD, pygame.K_PERIOD):
-                        g.ip_buf += '.'
-                    elif pygame.K_KP0 <= e.key <= pygame.K_KP9 and len(g.ip_buf) < 18:
+                        if len(g.ip_buf) < IP_MAX_LEN:
+                            g.ip_buf += '.'
+                    elif pygame.K_KP0 <= e.key <= pygame.K_KP9 and len(g.ip_buf) < IP_MAX_LEN:
                         g.ip_buf += str(e.key - pygame.K_KP0)
             elif e.type == pygame.TEXTINPUT:
-                if g.state == 'room_client' and len(g.ip_buf) < 18:
-                    g.ip_buf += e.text
+                if g.state == 'room_client':
+                    for ch in e.text:
+                        if len(g.ip_buf) >= IP_MAX_LEN:
+                            break
+                        if ch in IP_CHARS:
+                            g.ip_buf += ch
 
         keys = pygame.key.get_pressed()
 
@@ -3971,6 +4064,9 @@ def main():
 
         pygame.display.flip()
 
+    if g.net:
+        g.net.close()
+        g.net = None
     pygame.quit()
 
 
